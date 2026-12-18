@@ -29,3 +29,8 @@ assert a['items'][0]['status']=='종로3가 출발' and a['items'][0]['eta'] is 
 assert b['items'][0]['status']=='동대문 도착' and b['items'][0]['eta']==int(now.timestamp())+60
 assert all(i['eta'] is None for i in a['items'])
 print('rail codes PASS')
+
+# Distinguish trains sharing a destination without trusting arbitrary identifiers.
+sample_trains=[dict(rows[0],btrainNo=n) for n in ('0012','0034',None,'0','invalid')]
+assert [r['train'] for r in live.arrivals(sample_trains)[0]['items']]==['0012','0034','','','']
+print('train identifiers PASS')

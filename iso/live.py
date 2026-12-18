@@ -47,7 +47,9 @@ def arrivals(rows):
    eta=int(ts.timestamp())+sec if 0<sec<=7200 and code not in ('1','2') else None
    status={'0':'종로5가 진입','1':'종로5가 도착','2':'종로5가 출발','3':prior+' 출발','4':prior+' 진입','5':prior+' 도착'}.get(code)
    if not status and not re.search(r'분\s*후|초\s*후',msg):status=msg.replace('전역 출발',prior+' 출발') if msg.strip()=='전역 출발' else msg
-   items.append(dict(dest=dest,code=code,status=status or '',source=int(ts.timestamp()),eta=eta))
+   number=str(r.get('btrainNo') or '').strip()
+   train=number if re.fullmatch(r'[0-9]{1,12}',number) and int(number)>0 else ''
+   items.append(dict(dest=dest,train=train,code=code,status=status or '',source=int(ts.timestamp()),eta=eta))
   out.append(dict(toward=toward,items=items))
  return out
 
