@@ -4,14 +4,15 @@ now=live.datetime.now(live.KST)
 stamp=now.strftime('%Y%m%d%H%M%S')
 def sample(host,path):
  if host=='swopenapi.seoul.go.kr':
+  if 'realtimePosition/' in path:return b'{"realtimePositionList":[]}'
   return json.dumps(dict(realtimeArrivalList=[dict(subwayId='1001',statnNm='종로5가',updnLine='상행',recptnDt=stamp,trainLineNm='종로행',arvlMsg2='접근')])).encode()
  assert host=='ws.bus.go.kr'
  return ('<r><headerCd>0</headerCd>'+''.join(f'<itemList><gpsX>{x}</gpsX><gpsY>37.5709</gpsY><vehId>private-id{path.split("busRouteId=")[-1]}</vehId><congetion>3</congetion><dataTm>{t}</dataTm></itemList>' for x,t in [(127.001,stamp),(126,stamp),(127.001,'20200101000000')])+'</r>').encode()
 with patch.object(live.vault,'load',return_value=dict(rail='dummyrail',precision='dummybus')),patch.object(live.crowd,'load',return_value={}),patch.object(live,'get',sample):
  with patch.object(live,'get',side_effect=sample) as calls:
-  assert live.query([])['vehicles']==[] and calls.call_count==1
-  assert live.query()['vehicles'][0][4]=='262' and calls.call_count==2
-  assert len(live.query(['262','262'])['vehicles'])==1 and calls.call_count==2
+  assert live.query([])['vehicles']==[] and calls.call_count==2
+  assert live.query()['vehicles'][0][4]=='262' and calls.call_count==3
+  assert len(live.query(['262','262'])['vehicles'])==1 and calls.call_count==3
  d=live.query(['101','103','104','105'])
  assert len(d['vehicles'])==4 and d['vehicles'][0][3]=='여유'
  assert {v[4] for v in d['vehicles']}=={'101','103','104','105'}
@@ -35,6 +36,37 @@ sample_trains=[dict(rows[0],btrainNo=n) for n in ('0012','0034',None,'0','invali
 assert [r['train'] for r in live.arrivals(sample_trains)[0]['items']]==['0012','0034','','','']
 print('train identifiers PASS')
 
+def position(station,state,train='0092',direction='0',age=0):
+ dt=now-live.timedelta(seconds=age)
+ return dict(subwayId='1001',trainNo=train,updnLine=direction,trainSttus=state,statnNm=station,statnTnm='의정부',recptnDt=dt.strftime('%Y-%m-%d %H:%M:%S'))
+
+base=live.arrivals([dict(rows[0],btrainNo='92',barvlDt='70',arvlCd='99')])
+up,down=live.merge_positions(base,[position('종로3가','2'),position('종로3가','1',age=20),position('동대문','1',direction='1'),position('종로5가','1',age=400)])
+assert len(up['items'])==len(down['items'])==1
+assert up['items'][0]['code']=='3' and up['items'][0]['eta']==int(now.timestamp())+70
+earlier=(now-live.timedelta(seconds=17)).strftime('%Y%m%d%H%M%S')
+eta_rows=live.arrivals([dict(rows[0],btrainNo='92',barvlDt='90',arvlCd='99',recptnDt=earlier)])
+merged=live.merge_positions(eta_rows,[position('종로3가','2')])
+record=list(live.consolidate(merged[0]['items']))[0]
+assert record['source']-record['etaSource']==17
+assert down['items'][0]['code']=='5' and down['items'][0]['position']
+for state in ('0','1','2'):
+ a=live.merge_positions(live.arrivals([]),[position('종로5가',state),position('종로3가','2',age=1)])
+ assert a[0]['items'][0]['code']==state
+passed=live.merge_positions(live.arrivals([]),[position('동대문','0'),position('종로5가','1',age=9)])
+assert not passed[0]['items']
+newer=live.arrivals([dict(rows[0],btrainNo='0092',arvlCd='2')])
+assert live.merge_positions(newer,[position('종로5가','0',age=20)])[0]['items'][0]['code']=='2'
+with patch.object(live,'station_arrivals',side_effect=TimeoutError),patch.object(live,'position_rows',return_value=[position('종로5가','0')]):
+ side=live.rail.__wrapped__('dummy')[0]
+ assert not side['hasArrivals'] and side['hasPositions'] and side['items'][0]['code']=='0'
+with patch.object(live,'station_arrivals',return_value=live.arrivals(rows)),patch.object(live,'position_rows',side_effect=TimeoutError):
+ side=live.rail.__wrapped__('dummy')[0]
+ assert side['hasArrivals'] and not side['hasPositions'] and side['items']
+combined=list(live.consolidate(live.arrivals([dict(rows[0],btrainNo='92',arvlCd='99',barvlDt='89'),dict(rows[0],btrainNo='0092')])[0]['items']))
+assert len(combined)==1 and combined[0]['code']=='3' and combined[0]['eta']==int(now.timestamp())+89
+print('positions, deduplication, ETA, direction and fallback PASS')
+
 # Two readers of overlapping routes must share the same upstream requests.
 from threading import Thread
 from urllib.request import urlopen
@@ -52,9 +84,9 @@ try:
  with patch.object(live.vault,'load',return_value=dict(rail='test',precision='test')),patch.object(live.crowd,'load',return_value={}),patch.object(live,'route',live.cached(live.route.__wrapped__)),patch.object(live,'rail',live.cached(live.rail.__wrapped__)),patch.object(live,'get',side_effect=sample) as calls:
   with live.ThreadPoolExecutor(2) as pool:a,b=pool.map(subscribe,range(2))
   assert a==b and len(a['vehicles'][0][5])==24 and 'private-id' not in str(a)
-  assert calls.call_count==2,calls.call_count
+  assert calls.call_count==3,calls.call_count
   with urlopen(base+'/live?routes=262') as response:assert json.load(response)==a
-  assert calls.call_count==2
+  assert calls.call_count==3
   for params in ['routes=INVALID','period=2']:
    try:urlopen(base+'/events?'+params)
    except HTTPError as err:assert err.code==400

@@ -526,7 +526,7 @@ function placeReport(toward,slot,r,u,txt,now){
  moveReport(item,motionQuery.matches?t+120000:t)
  if(motionQuery.matches)setTrain(group,u*sign)
  const caption=slot==='approach'&&r.eta>now?'접근 추정':txt
- badge.textContent=(sign===1?'→ ':'← ')+r.dest+' '+caption+' · '+clockText(r.source).slice(0,5)
+ badge.textContent=(sign===1?'→ ':'← ')+(r.train?'#'+r.train+' ':'')+r.dest+' '+caption+' · '+clockText(r.source).slice(0,5)
  badge.title=toward+' 방면 · '+r.status+' · '+clockText(r.source)+' 기준 · 이동 연출'
 }
 function demoPose(t){
@@ -969,11 +969,18 @@ if(location.protocol==='file:'){
 }else draw()
 
 let railFeed=null,railSeq=0
+function trainLabel(r){return r.dest+(r.train?' #'+r.train:'')+(r.position?' · 위치':'')}
 const seoulClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'})
 function clockText(epoch){return seoulClock.format(new Date(epoch*1000))}
 function renderRail(now=Math.floor(Date.now()/1000)){
  if(!railFeed)return
  const box=$('rail');box.replaceChildren()
+ const feeds=railFeed[0]
+ if(feeds?.hasPositions!==undefined){
+  const info=document.createElement('div')
+  info.textContent=feeds.hasPositions?(feeds.hasArrivals?'열차 위치 + 도착정보':'위치만 수신 · 도착정보 연결 실패'):'도착정보만 수신 · 위치 연결 실패'
+  box.append(info)
+ }
  for(const m of railMarks)m.group.visible=false
  for(const {toward,items} of railFeed){
   const rows=items.filter(r=>now-r.source<=300&&r.source<=now+60)
@@ -988,16 +995,16 @@ function renderRail(now=Math.floor(Date.now()/1000)){
   const platform=here&&!(left&&same(left,here)&&(left.source>here.source||(left.train&&left.train===here.train&&left.source===here.source)))
   for(const m of railMarks)if(m.group.userData.name===toward)m.busy=!!platform&&now-here.source<=120
   if(left){
-   line('div',(now-left.source>120?'지난 기록 · ':'')+'종로5가 출발 · '+left.dest+' · '+clockText(left.source)).className='hereRail'
+   line('div',(now-left.source>120?'지난 기록 · ':'')+'종로5가 출발 · '+trainLabel(left)+' · '+clockText(left.source)).className='hereRail'
    placeReport(toward,'left',left,109,'출발',now)
   }
   if(platform){
    const state={'0':'진입','1':'도착','2':'출발'}[here.code]||here.status.slice(-2)
-   const flag=line('div',(now-here.source>120?'지난 기록 · ':'')+'종로5가 '+state+' · '+here.dest+' · '+clockText(here.source))
+   const flag=line('div',(now-here.source>120?'지난 기록 · ':'')+'종로5가 '+state+' · '+trainLabel(here)+' · '+clockText(here.source))
    flag.className='hereRail'
    placeReport(toward,'platform',here,state==='진입'?-38:0,state,now)
   }else if(!left)line('div','종로5가 · 최근 상태 미확인')
-  if(prior)line('div','이전 역 · '+prior.status+' · '+prior.dest+' ('+clockText(prior.source)+')')
+  if(prior)line('div','이전 역 · '+prior.status+' · '+trainLabel(prior)+' ('+clockText(prior.source)+')')
   if(prior&&now-prior.source<=120&&(!prior.eta||prior.eta>now)&&(!here||!same(here,prior)||prior.source>here.source)&&(!left||!same(left,prior)||prior.source>left.source)){
    const phase=prior.code==='3'||prior.status.endsWith('출발')
    placeReport(toward,'approach',prior,phase?-176:-840,phase?'전역 출발':prior.code==='5'?'전역 도착':'전역 진입',now)
@@ -1010,8 +1017,8 @@ function renderRail(now=Math.floor(Date.now()/1000)){
    line('div','접근 위치 추정 · 도착 미확인')
   if(next){
    const left=next.eta-now
-   line('strong',next.dest+' · '+clockText(next.eta)+' 도착 예정')
-   line('div',Math.floor(left/60)+'분 '+String(left%60).padStart(2,'0')+'초 남음 · '+clockText(next.source)+' 기준')
+   line('strong',trainLabel({...next,position:false})+' · '+clockText(next.eta)+' 도착 예정')
+   line('div',Math.floor(left/60)+'분 '+String(left%60).padStart(2,'0')+'초 남음 · '+clockText(next.etaSource||next.source)+' 기준')
   }else line('div',!rows.length?'최근 정보 없음':rows.some(r=>r.eta&&r.eta<=now)?'예정 시각 경과 · 갱신 대기':'예정 시각 미제공')
  }
  syncRail()

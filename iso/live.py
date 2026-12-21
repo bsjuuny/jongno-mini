@@ -26,7 +26,7 @@ def recent(value):
  try:ts=datetime.strptime(re.sub('[^0-9]','',value)[:14],'%Y%m%d%H%M%S').replace(tzinfo=KST)
  except (TypeError,ValueError):return None
  return ts if -60<=(datetime.now(KST)-ts).total_seconds()<=300 else None
-def rail(key):
+def station_arrivals(key):
  path='/api/subway/'+quote(key,safe='')+'/json/realtimeStationArrival/0/10/'+quote('종로5가')
  rows=json.loads(get('swopenapi.seoul.go.kr',path))['realtimeArrivalList']
  return arrivals(rows)
@@ -53,6 +53,96 @@ def arrivals(rows):
   out.append(dict(toward=toward,items=items))
  return out
 
+def position_rows(key):
+ path='/api/subway/'+quote(key,safe='')+'/json/realtimePosition/0/1000/'+quote('1호선')
+ return json.loads(get('swopenapi.seoul.go.kr',path))['realtimePositionList']
+
+def train_id(value):
+ v=str(value or '').strip()
+ return str(int(v)) if re.fullmatch(r'[0-9]{1,12}',v) and int(v)>0 else ''
+
+def merge_positions(data,rows):
+ # Deduplicate over the full line first. A newer downstream report retires
+ # a train that an older station report still puts at the platform.
+ latest={}
+ for row in rows:
+  if not isinstance(row,dict) or str(row.get('subwayId'))!='1001':continue
+  num=train_id(row.get('trainNo'))
+  direction=str(row.get('updnLine'))
+  state=str(row.get('trainSttus'))
+  station=str(row.get('statnNm') or '').strip()
+  ts=recent(row.get('recptnDt'))
+  if not num or not ts or not station or direction not in ('0','1') or state not in ('0','1','2','3'):continue
+  idx=int(direction)
+  prior,following=('종로3가','동대문') if idx==0 else ('동대문','종로3가')
+  key=(idx,num)
+  rank=(int(ts.timestamp()),{prior:1,'종로5가':2,following:3}.get(station,0),{'3':-1,'0':0,'1':1,'2':2}[state])
+  if key in latest and latest[key][0]>=rank:continue
+  code=None
+  if station=='종로5가':code=state
+  elif station==prior:code={'0':'4','1':'5','2':'3'}.get(state)
+  elif station==following and state=='3':code='2'
+  latest[key]=(rank,code,row,prior)
+ for (idx,num),((stamp,_,_),code,row,prior) in latest.items():
+  items=data[idx]['items']
+  matches=[r for r in items if train_id(r['train'])==num]
+  old=max(matches,key=lambda r:r['source'],default=None)
+  if old and old['source']>stamp and (old['code'] in ('0','1','2','3','4','5') or code is None):continue
+  order={'4':0,'5':1,'3':2,'0':3,'1':4,'2':5}
+  if old and old['source']==stamp and code and order.get(old['code'],-1)>order[code]:continue
+  if code is None:
+   # Keep future ETA rows for trains still outside the three-station area.
+   items[:]=[r for r in items if r not in matches or r['code']=='99']
+   continue
+  estimate=next((r for r in sorted(matches,key=lambda r:-r['source']) if r['eta'] and r['eta']>stamp),None)
+  eta=estimate['eta'] if estimate else None
+  dest=str(row.get('statnTnm') or '').strip()[:16]
+  dest=old['dest'] if old and old['dest'] else (dest+'행' if dest and not dest.endswith('행') else dest)
+  status={'0':'종로5가 진입','1':'종로5가 도착','2':'종로5가 출발','3':prior+' 출발','4':prior+' 진입','5':prior+' 도착'}[code]
+  items[:]=[r for r in items if r not in matches]
+  items.append(dict(train=str(row['trainNo']).strip().zfill(4),dest=dest,code=code,status=status,source=stamp,
+                    eta=eta if code not in ('1','2') else None,etaSource=estimate['source'] if estimate else None,position=True))
+ return data
+
+def consolidate(items):
+ # One train may have an ETA and a separate status in the arrival feed.
+ merged={}
+ for item in sorted(items,key=lambda r:r['source'],reverse=True):
+  number=train_id(item['train'])
+  if not number:
+   yield item
+   continue
+  merged.setdefault(number,[]).append(item)
+ for number,group in merged.items():
+  current=next((r for r in group if r['code'] in ('0','1','2','3','4','5')),group[0])
+  result=dict(current,train=number.zfill(4))
+  if current['code'] not in ('1','2'):
+   estimate=next((r for r in group if r['eta']),None)
+   if estimate:
+    result.update(eta=estimate['eta'],etaSource=estimate.get('etaSource') or estimate['source'])
+  if current['code']=='99' and not result['status']:
+   result['status']=next((r['status'] for r in group if r['status']),'')
+  yield result
+
+def rail(key):
+ with ThreadPoolExecutor(2) as pool:
+  arrivals_job=pool.submit(station_arrivals,key)
+  positions_job=pool.submit(position_rows,key)
+  try:data=arrivals_job.result();has_arrivals=True
+  except Exception:data=arrivals([]);has_arrivals=False
+  try:
+   rows=positions_job.result()
+   if not isinstance(rows,list):raise ValueError()
+   data=merge_positions([dict(side,items=list(side['items'])) for side in data],rows)
+   has_positions=True
+  except Exception:
+   if not has_arrivals:raise ValueError('rail feeds unavailable') from None
+   has_positions=False
+  for side in data:
+   side['items']=list(consolidate(side['items']))
+   side.update(hasPositions=has_positions,hasArrivals=has_arrivals)
+  return data
+
 def rail_result(data):
  messages=[r['status'] for side in data for r in side['items'] if r['status']]
  return dict(arrivals=data,rail=' / '.join(messages) or '도착 시간 확인 중')
@@ -64,7 +154,7 @@ def only_rail(max_age=15):
   d=rail_result(rail(key,max_age=max_age))
   if any(v in json.dumps(d,ensure_ascii=False) for v in (key,unquote(key),quote(key,safe=''))):return dict(rail='응답 차단')
   return d
- except Exception:return dict(rail='도착 정보 조회 실패')
+ except Exception:return dict(rail='열차 위치·도착 조회 실패')
 
 def route(key,rid):
  path='/api/rest/buspos/getBusPosByRtid?'+urlencode(dict(serviceKey=unquote(key),busRouteId=rid))
@@ -119,7 +209,7 @@ def query(numbers=('262',),bus_age=85,rail_age=15):
   jobs=[pool.submit(route,b,i,max_age=bus_age) for i in ids] if b else []
   if train:
    try:d.update(rail_result(train.result()))
-   except Exception:d['rail']='도착 정보 조회 실패'
+   except Exception:d['rail']='열차 위치·도착 조회 실패'
   if not ids:d['bus']='버스 조회 꺼짐'
   if jobs:
    unique={};ok=0;d["checked"]=[]

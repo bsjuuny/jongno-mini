@@ -23,12 +23,15 @@ Windows에서 `iso` 폴더의 **디오라마 실행.cmd**를 열면 됩니다. �
 
 | 자료와 출처 | 화면에서 사용하는 값 | 조회 주기 |
 | --- | --- | --- |
+| [열차 위치](https://data.seoul.go.kr/dataList/OA-12601/A/1/datasetView.do) | 1호선 열차번호, 현재 역, 운행 방향, 역 상태, 수신 시각 | 화면 표시 중 약 1분, 수동 조회 시 캐시 15초 |
 | [서울 지하철](https://data.seoul.go.kr/dataList/OA-12764/A/1/datasetView.do) | 1호선 종로5가 양방향 진입·도착·출발, 전역 상태, 도착 예정 시간 | 화면 표시 중 약 1분, 수동 조회 시 캐시 15초 |
 | [서울 버스](https://www.data.go.kr/data/15000332/openapi.do) | 선택 노선의 차량 GPS, 제공 시각, 차내 혼잡도 | 기본 262번, 3분마다 노선별 요청, 같은 노선 응답 공유 |
 | [서울시 실시간 도시데이터](https://data.seoul.go.kr/dataVisual/seoul/guide.do) | 5개 구역의 혼잡 단계와 인구 갱신 시각 | 버스 갱신 때 확인, 5분 캐시, 별도 키 없음 |
 | [Open-Meteo](https://open-meteo.com/en/docs) | 기온과 기상 코드, 자동 조명 밝기 | 브라우저에서 10분마다, 키 없음 |
 
 ### 프로그램이 호출하는 URL
+
+[서울시 1호선 열차 위치정보](https://data.seoul.go.kr/dataList/OA-12601/A/1/datasetView.do)와 종로5가 도착정보를 같은 지하철 키로 약 1분마다 각각 조회합니다. 같은 방향과 열차번호의 기록을 시각순으로 대조합니다. 화면의 **#번호**는 열차번호이며 **위치**는 열차 위치 API에서 받은 역 상태입니다. 한쪽 조회가 실패하면 나머지 정보와 연결 상태를 표시합니다. 버스 조회 주기는 그대로 유지됩니다.
 
 승강장은 저장된 OpenStreetMap 승강장 양 끝을 기준으로 지도 원점에서 동쪽 약 83m에 길이 약 174m로 배치했습니다. 열차는 서울시의 역 상태 보고를 바탕으로 움직이며 실제 열차 좌표와 다를 수 있습니다. 이전 역 상태와 도착 예정 시간이 있으면 **접근 추정**으로 표시하고 예정 시각이 지나면 다음 보고를 기다립니다. 도착 여부는 서울시의 역 상태로만 표시합니다.
 
@@ -38,6 +41,7 @@ Windows에서 `iso` 폴더의 **디오라마 실행.cmd**를 열면 됩니다. �
 
 ```text
 http://swopenapi.seoul.go.kr/api/subway/{지하철키}/json/realtimeStationArrival/0/10/종로5가
+http://swopenapi.seoul.go.kr/api/subway/{지하철키}/json/realtimePosition/0/1000/1호선
 http://ws.bus.go.kr/api/rest/buspos/getBusPosByRtid?serviceKey={공공데이터포털키}&busRouteId={노선ID}
 ```
 
