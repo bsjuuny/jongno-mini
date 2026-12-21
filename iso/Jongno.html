@@ -35,7 +35,7 @@ function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):"f
 #lineList{max-height:14vh;overflow:auto}
 </style>
 <dialog id="choose"><h2>버스 노선 선택</h2><div id="routeHelp">종로5가역 1km · 선택한 노선만 위치를 조회합니다.</div>
-<div id="routeGrid"></div><label id="period">교통 갱신 간격 <select id="rate"><option value="90">90초</option><option value="180">3분</option><option value="300">5분</option></select></label><div id="cost"></div>
+<div id="routeGrid"></div><label id="period">버스 갱신 간격 <select id="rate"><option value="10">실시간 (10초)</option><option value="30">30초</option><option value="90">90초</option><option value="180">3분</option><option value="300">5분</option></select></label><div id="cost"></div>
 <div class="actions"><button id="clearBus">전체 해제</button><button id="cancelBus">취소</button><button id="commitBus">적용</button></div></dialog><header><small>SEOUL &nbsp; / &nbsp; ISOMETRIC &nbsp; • &nbsp; 129</small><h1>종로5가역</h1><div>반경 1 km &nbsp; · &nbsp; 드래그 회전 &nbsp; · &nbsp; 휠 확대 &nbsp; · &nbsp; 우클릭 이동</div><select aria-label="장소 확대" id="place"><option>전체 보기</option><option>흥인지문</option><option>종묘 정전</option><option>광장시장</option><option>DDP</option><option>두산타워</option><option>세운상가</option><option>종로 상점가</option><option>먹거리 골목</option><option>광장시장 버스 정류장</option></select><section><button id="railGo" aria-pressed="false">지하철 투시</button><button id="exitGo">출입구</button><button id="busGo" disabled>버스 확대 ↻</button></section>
 <style>
 #railControls{pointer-events:auto;margin-top:8px;background:#102f43ef;color:white;border-radius:12px;padding:10px 12px;width:249px;max-width:100%;font-size:12px;line-height:1.85}
@@ -709,7 +709,7 @@ function streetPose(a,b,occupied=[]){
 function roadReplay(start,end){
  const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1])
  const direct=distance(start,end)
- if(direct<6||direct>1900)return
+ if(direct<3||direct>1900)return
  const cost=new Map([[start,0]]),parent=new Map(),open=[[start,direct]]
  for(let step=0;open.length&&step<1800;step++){
   const [a]=open.pop()
@@ -859,11 +859,11 @@ function updateFleet(rows){
   const age=Math.max(0,wall-pair.seen)
   if(age>=period)continue
   const start=old?.stamp===pair.start?old.spot:streetPose(...pair.origin)
-  if(!start||Math.hypot(d.sourceXY[0]-pair.origin[0],d.sourceXY[1]-pair.origin[1])<6)continue
+  if(!start||Math.hypot(d.sourceXY[0]-pair.origin[0],d.sourceXY[1]-pair.origin[1])<3)continue
   const path=observedPath(start,d.spot,pair.origin,occupied)
   if(!path)continue
   // Match the sample interval on long trips; avoid crawling on tiny GPS changes.
-  const seconds=Math.min(period*.96,pair.end-pair.start,path.at(-1)[1]/1.25)
+  const seconds=Math.min(period*.96,pair.end-pair.start,path.at(-1)[1]/.8)
   if(!(seconds>age)||path.some(([point])=>occupied.some(q=>q!==d.spot&&busOverlap(point,q))))continue
   const replay={path,index:1,start:performance.now()-age*1000,duration:seconds*1000}
   if(reserved.some(r=>replayConflict(replay,r)))continue
@@ -933,11 +933,11 @@ const online=location.protocol==='http:',catalog=["01A", "01B", "100", "101", "1
 let prefs={}
 try{prefs=JSON.parse(localStorage.getItem('jongno.bus.v1'))||{}}catch{}
 let active=online?(Array.isArray(prefs.lines)?options.filter(n=>prefs.lines.includes(n)):['262']):options
-let period=prefs.intervalVersion===2&&[90,180,300].includes(prefs.period)?prefs.period:180,checked=online?[]:options,serial=0,timer,lastPoll=0
+let period=prefs.intervalVersion===3&&[10,30,90,180,300].includes(prefs.period)?prefs.period:10,checked=online?[]:options,serial=0,timer,lastPoll=0
 function selectedBus(){return Array.from($('routeGrid').querySelectorAll(':checked'),e=>e.value)}
 function price(){
  const count=selectedBus().length
- $('cost').textContent=count+'개 선택 · '+(online?'버스 API 시간당 약 '+(3600/Number($('rate').value)*count)+'회':'저장 위치만 표시 · 호출 0회')
+ $('cost').textContent=count+'개 선택 · '+(online?'버스 API 시간당 약 '+(3600/Number($('rate').value)*count)+'회 + 보조 조회 · 개발 기본 일 1,000회':'저장 위치만 표시 · 호출 0회')
 }
 $('pickBus').onclick=()=>{
  $('routeGrid').replaceChildren()
@@ -955,7 +955,7 @@ $('cancelBus').onclick=()=>$('choose').close()
 $('commitBus').onclick=()=>{
  active=selectedBus();period=Number($('rate').value);$('choose').close()
  if(!online){offlineBus();return}
- try{localStorage.setItem('jongno.bus.v1',JSON.stringify({lines:active,period,intervalVersion:2}))}catch{}
+ try{localStorage.setItem('jongno.bus.v1',JSON.stringify({lines:active,period,intervalVersion:3}))}catch{}
  checked=[];updateFleet([]);draw();transit()
 }
 function offlineBus(){
@@ -1044,17 +1044,20 @@ let railPoll=0
 function tickRail(){
  if(document.hidden)return
  renderRail()
- if(!stream&&Date.now()-Math.max(railPoll,lastPoll)>=60000&&!$('refreshRail').disabled)$('refreshRail').click()
+ if(!stream&&Date.now()-Math.max(railPoll,lastPoll)>=20000&&!$('refreshRail').disabled)$('refreshRail').click()
 }
 if(online)setInterval(tickRail,1000)
 
 let stream=null,watchdog
+let fleetSignature=''
 function showFleet(d,channel){
  checked=d.checked||[]
- $('bus').innerText=d.bus
+ $('bus').innerText=d.bus+(active.length?' · '+period+'초 갱신':'')
  populate(d.crowd||{})
  $('status').innerText='서울 교통 · '+channel
- updateFleet(d.vehicles||[])
+ const signature=JSON.stringify([active,period,checked,d.vehicles])
+ if(fleetSignature!==signature||!buses.length)updateFleet(d.vehicles||[])
+ fleetSignature=signature
  if(buses.length&&!motionQuery.matches)$('bus').innerText+='\n'+(buses.some(b=>b.userData.replay)?'경로 추정 · 관측 구간 재생':'관측 위치 표시 · 다음 수신 대기')
  draw()
 }
@@ -1098,7 +1101,7 @@ function transit(){
   if(token!==serial)return
   try{
    const d=JSON.parse(event.data)
-   arm(95000)
+   arm(40000)
    railPoll=Date.now()
    if(!$('refreshRail').disabled)acceptRail(d)
    if(event.type==='fleet'){lastPoll=Date.now();showFleet(d,'실시간 중계')}

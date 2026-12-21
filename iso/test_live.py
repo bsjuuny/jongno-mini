@@ -67,6 +67,21 @@ combined=list(live.consolidate(live.arrivals([dict(rows[0],btrainNo='92',arvlCd=
 assert len(combined)==1 and combined[0]['code']=='3' and combined[0]['eta']==int(now.timestamp())+89
 print('positions, deduplication, ETA, direction and fallback PASS')
 
+# A delayed route report can be superseded by a newer vehicle-specific report.
+rid='100100044'
+def bus_report(tm,x,primary=False):
+ a,b=('gpsX','gpsY') if primary else ('tmX','tmY')
+ return f'<r><headerCd>0</headerCd><itemList><{a}>{x}</{a}><{b}>37.57093</{b}><dataTm>{tm}</dataTm><vehId>27201</vehId></itemList></r>'.encode()
+past=(now-live.timedelta(seconds=58)).strftime('%Y%m%d%H%M%S')
+with patch.dict(live.auxiliary,{},clear=True),patch.object(live,'get',side_effect=[bus_report(past,127.001,True),bus_report(stamp,127.002),bus_report(past,127.001,True)]) as calls:
+ a=live.route.__wrapped__('dummy',rid)
+ assert a[0][-1]=='차량별' and a[0][2]>60 and 'getBusPosByVehId' in calls.call_args.args[1]
+ assert live.route.__wrapped__('dummy',rid)==a and calls.call_count==3
+with patch.dict(live.auxiliary,{},clear=True),patch.object(live,'get',side_effect=[TimeoutError(),bus_report(stamp,127.002)]) as calls:
+ assert live.route.__wrapped__('dummy',rid)[0][-1]=='저상버스'
+ assert 'getLowBusPosByRtid' in calls.call_args.args[1]
+print('vehicle cross-check, backup coordinates, cache PASS')
+
 # Two readers of overlapping routes must share the same upstream requests.
 from threading import Thread
 from urllib.request import urlopen
@@ -76,7 +91,7 @@ server=live.ThreadingHTTPServer(('127.0.0.1',0),live.Viewer)
 Thread(target=server.serve_forever,daemon=True).start()
 base='http://127.0.0.1:'+str(server.server_port)
 def subscribe(_):
- with urlopen(base+'/events?routes=262&period=180',timeout=5) as response:
+ with urlopen(base+'/events?routes=262&period=10',timeout=5) as response:
   assert response.headers.get_content_type()=='text/event-stream'
   assert response.readline().strip()==b'event: fleet'
   return json.loads(response.readline()[6:])
