@@ -489,7 +489,7 @@ const sampleTrains=[1,-1].map(sign=>{
 function moveReport(item,t){
  const {from,to,start,duration}=item.trip
  const f=Math.min(1,Math.max(0,(t-start)/duration))
- const ease=item.slot==='left'?f*(.18+.82*f):f*(2-f)
+ const ease=item.slot==='left'?f*(.18+.82*f):item.slot==='approach'?f*(1.25-.25*f):f*(2-f)
  setTrain(item.group,(from+(to-from)*ease)*item.sign)
  return f<1
 }
@@ -498,26 +498,35 @@ function placeReport(toward,slot,r,u,txt,now){
  if(!item||!r||now-r.source>120)return
  const {group,badge,sign}=item
  const t=performance.now()
- const key=[r.train||r.dest,r.source,r.code,txt].join('/')
+ const key=[r.train||r.dest,r.source,r.code,txt,r.eta,slot==='approach'&&item.busy].join('/')
  if(item.trip?.key!==key){
   const departing=slot==='left',arriving=slot==='platform'&&txt==='진입'
-  const from=departing?(item.busy?100:0):arriving?-122:slot==='platform'?0:u===-840?-860:r.code==='3'?-735:-510
-  const to=departing?1040-sign*stationX:arriving?-12:slot==='platform'?0:u===-840?-810:item.busy?-230:-134
-  const seconds=departing?62:arriving?14:slot==='platform'?5:Math.min(100,Math.max(12,(r.eta||now+48)-now))
+  const approach=slot==='approach',timed=approach&&r.eta>now
+  // An ETA is a visual cue, never evidence that the train entered the station.
+  const origin=sign===1?-887:-755
+  const remaining=timed?r.eta-now:0
+  const limit=item.busy?-205:timed?-54:-134
+  const fraction=timed?Math.min(1,remaining/105):1
+  const estimated=limit+(origin-limit)*fraction
+  const from=departing?(item.busy?100:0):arriving?-122:slot==='platform'?0:timed?estimated:u===-840?origin:r.code==='3'?-735:-510
+  const to=departing?1040-sign*stationX:arriving?-12:slot==='platform'?0:!timed&&u===-840?origin+50:limit
+  const seconds=departing?62:arriving?14:slot==='platform'?5:timed?remaining:48
   const old=item.trip
-  const carry=old&&old.id===(r.train||r.dest)&&t-old.start<120000&&(old.label===txt||(slot==='platform'&&old.label==='진입'))
+  const carry=old&&old.id===(r.train||r.dest)&&t-old.start<120000&&
+   (old.label===txt||(slot==='platform'&&old.label==='진입')||(approach&&r.train&&r.train===old.train))
   // Carry a known train across report slots without guessing an identity from its destination.
   const previous=r.train&&railMarks.find(m=>m!==item&&m.sign===sign&&m.trip?.train===r.train&&
    r.source>=m.trip.source&&t-m.trip.start<120000&&
    ((slot==='platform'&&m.slot==='approach')||(departing&&m.slot==='platform')))
   const handoff=previous&&!(departing&&item.busy)&&Math.abs(previous.group.userData.progress-from)<180
   const startAt=carry?group.userData.progress:handoff?Math.min(to,previous.group.userData.progress):from
-  item.trip={key,train:r.train,source:r.source,id:r.train||r.dest,label:txt,from:startAt,to:Math.max(startAt,to),start:t,duration:seconds*1000}
+  item.trip={key,timed,train:r.train,source:r.source,id:r.train||r.dest,label:txt,from:startAt,to:Math.max(startAt,to),start:t,duration:seconds*1000}
  }
  group.visible=true
  moveReport(item,motionQuery.matches?t+120000:t)
  if(motionQuery.matches)setTrain(group,u*sign)
- badge.textContent=(sign===1?'→ ':'← ')+r.dest+' '+txt+' · '+clockText(r.source).slice(0,5)
+ const caption=slot==='approach'&&r.eta>now?'접근 추정':txt
+ badge.textContent=(sign===1?'→ ':'← ')+r.dest+' '+caption+' · '+clockText(r.source).slice(0,5)
  badge.title=toward+' 방면 · '+r.status+' · '+clockText(r.source)+' 기준 · 이동 연출'
 }
 function demoPose(t){
@@ -735,28 +744,86 @@ function roadReplay(start,end){
   }
  }
 }
+// Retain only the last observed pair in this tab. Reconnecting must not
+// restart the animation when the stream sends a cached observation.
+const busMemory='jongno.motion.v1'
+function readBusPairs(){
+ try{
+  const pairs=JSON.parse(sessionStorage.getItem(busMemory)||'[]')
+  return new Map(pairs.filter(a=>Array.isArray(a)&&a.length===2&&a[1]?.end>Date.now()/1000-600))
+ }catch{return new Map()}
+}
+function observedPath(start,end,origin,occupied){
+ const path=roadReplay(start,end)
+ if(path)return path
+ // At junctions the nearest lane may face across the observed displacement.
+ // Try nearby starting lanes, never bridge a gap through buildings or stops.
+ const [x,y]=origin,dx=end[0]-x,dy=end[1]-y,len=Math.hypot(dx,dy)
+ if(len<25)return
+ const candidates=[]
+ for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){
+  for(const p of busTiles.get(tile(x+32*i,y+32*j))||[]){
+   const dist=Math.hypot(p[0]-x,p[1]-y)
+   if(p===start||dist>10)continue
+   const alignment=(dx*Math.cos(p[2])+dy*Math.sin(p[2]))/len
+   if(alignment<.65||occupied.some(q=>q!==end&&busOverlap(p,q)))continue
+   candidates.push([p,dist+10*(1-alignment)+p[3]*6])
+  }
+ }
+ const tried=[start]
+ for(const [p] of candidates.sort((a,b)=>a[1]-b[1])){
+  if(tried.some(q=>Math.cos(q[2]-p[2])>.96&&Math.abs((q[0]-p[0])*Math.sin(p[2])-(q[1]-p[1])*Math.cos(p[2]))<2))continue
+  const route=roadReplay(p,end)
+  if(route)return route
+  tried.push(p)
+  if(tried.length>=4)break
+ }
+}
+// Two buses may use the same junction at different points in the replay.
+function replayConflict(a,b){
+ const samples=r=>r.path.map(([p,d])=>[p,r.start+r.duration*d/r.path.at(-1)[1]])
+ const other=samples(b)
+ let j=0
+ for(const [p,t] of samples(a)){
+  while(j+1<other.length&&other[j+1][1]<t-4000)j++
+  for(let k=j;k<other.length&&other[k][1]<=t+4000;k++){
+   if(busOverlap(p,other[k][0]))return true
+  }
+ }
+ return false
+}
 function stepBuses(t){
- let moved=false
+ let moved=false,finished=false
  for(const bus of buses){
   const data=bus.userData,r=data.replay
   if(!r)continue
   const path=r.path,elapsed=t-r.start,last=path.at(-1)[1]
   const f=motionQuery.matches?1:Math.min(1,Math.max(0,elapsed/r.duration))
-  const d=last*f
+  const d=last*f*(.85+.15*f*(3-2*f))
   while(r.index<path.length-1&&path[r.index][1]<d)r.index++
   const [a,u]=path[r.index-1],[b,v]=path[r.index],k=(d-u)/(v-u)
   const angle=b[2]-a[2]
+  const prevX=bus.position.x,prevY=bus.position.y
   bus.position.set(a[0]+(b[0]-a[0])*k,a[1]+(b[1]-a[1])*k,1.05)
   bus.rotation.z=a[2]+Math.atan2(Math.sin(angle),Math.cos(angle))*k
   bus.scale.setScalar(a[5]+(b[5]-a[5])*k)
-  if(f>=1){data.replay=null;data.label.textContent=data.no;data.label.title=data.title}
+  if(mode==='bus'&&buses[chosen]===bus){
+   x+=bus.position.x-prevX;y+=bus.position.y-prevY
+  }
+  if(f>=1){finished=true;data.replay=null;data.label.textContent=data.no;data.label.title=data.title}
   moved=true
+ }
+ if(finished&&!buses.some(b=>b.userData.replay)){
+  $('bus').innerText=$('bus').innerText.replace('경로 추정 · 관측 구간 재생','관측 위치 표시 · 다음 수신 대기')
  }
  return moved
 }
 
 function updateFleet(rows){
+ const focusedId=mode==='bus'&&buses[chosen]?.userData.id
  const previous=new Map(buses.map(b=>[b.userData.id,b.userData]))
+ const pairs=online?readBusPairs():new Map()
+ const wall=Date.now()/1000
  for(let b of buses){traffic.remove(b);b.userData.label.remove()}
  const occupied=[]
  buses=rows.map(([a,b,tm,load,no,id,stamp])=>{
@@ -775,15 +842,38 @@ function updateFleet(rows){
  }).filter(Boolean)
  const reserved=[]
  for(const b of buses){
-  const d=b.userData,old=d.id&&previous.get(d.id)
-  if(!old||d.no!==old.no||motionQuery.matches||!(d.stamp>old.stamp&&d.stamp-old.stamp<=period+90))continue
-  const path=roadReplay(old.spot,d.spot)
-  if(!path||path.some(([point])=>occupied.some(q=>q!==d.spot&&busOverlap(point,q))||reserved.some(q=>busOverlap(point,q))))continue
-  reserved.push(...path.map(([p])=>p))
-  d.replay={path,index:1,start:performance.now(),duration:Math.max(1500,Math.min(24000,path.at(-1)[1]*80))}
-  d.label.textContent=d.no+' · 이동 연출'
+  const d=b.userData
+  if(!d.id||!Number.isFinite(d.stamp)||motionQuery.matches)continue
+  const cached=pairs.get(d.id)
+  const old=previous.get(d.id)
+  let pair=cached
+  if(!pair||pair.end<d.stamp){
+   const prior=old&&old.stamp<d.stamp?{end:old.stamp,xy:old.sourceXY,no:old.no}:cached
+   pair={end:d.stamp,xy:d.sourceXY,no:d.no,seen:wall}
+   if(prior&&prior.no===d.no&&d.stamp>prior.end&&d.stamp-prior.end<=period+90){
+    pair.start=prior.end;pair.origin=prior.xy
+   }
+   pairs.set(d.id,pair)
+  }
+  if(pair.end!==d.stamp||pair.no!==d.no||!Array.isArray(pair.origin)||pair.origin.length!==2||!pair.origin.every(Number.isFinite)||!Number.isFinite(pair.seen))continue
+  const age=Math.max(0,wall-pair.seen)
+  if(age>=period)continue
+  const start=old?.stamp===pair.start?old.spot:streetPose(...pair.origin)
+  if(!start||Math.hypot(d.sourceXY[0]-pair.origin[0],d.sourceXY[1]-pair.origin[1])<6)continue
+  const path=observedPath(start,d.spot,pair.origin,occupied)
+  if(!path)continue
+  // Match the sample interval on long trips; avoid crawling on tiny GPS changes.
+  const seconds=Math.min(period*.96,pair.end-pair.start,path.at(-1)[1]/1.25)
+  if(!(seconds>age)||path.some(([point])=>occupied.some(q=>q!==d.spot&&busOverlap(point,q))))continue
+  const replay={path,index:1,start:performance.now()-age*1000,duration:seconds*1000}
+  if(reserved.some(r=>replayConflict(replay,r)))continue
+  reserved.push(replay)
+  d.replay=replay
+  d.label.textContent=d.no+' · 경로 추정'
   d.label.title=d.title+' · 이전 관측부터 현재 관측까지 이동 연출'
  }
+ if(online)try{sessionStorage.setItem(busMemory,JSON.stringify([...pairs].slice(-500)))}catch{}
+ chosen=-1
  stepBuses(performance.now())
  const priority=b=>b.position.length()+(Math.abs(b.rotation.z)>.2?700:0)
  buses.sort((a,b)=>priority(a)-priority(b))
@@ -792,8 +882,8 @@ function updateFleet(rows){
  if(rows.length>buses.length)$('lineList').innerText+=' · 배치 보류 '+(rows.length-buses.length)+'대'
  chosen=-1
  if(mode==='bus'){
-  let j=buses.findIndex(b=>b.userData.no===focusNo)
-  if(j>=0){chosen=j-1;focusVehicle('bus')}else{mode='';$('where').innerText='선택 노선의 표시 가능한 차량이 없습니다'}
+  let j=buses.findIndex(b=>focusedId?b.userData.id===focusedId:b.userData.no===focusNo)
+  if(j>=0){chosen=j-1;focusVehicle('bus')}else{mode='';$('where').innerText='선택한 차량의 현재 위치를 확인할 수 없습니다'}
  }
  draw()
 }
@@ -908,13 +998,16 @@ function renderRail(now=Math.floor(Date.now()/1000)){
    placeReport(toward,'platform',here,state==='진입'?-38:0,state,now)
   }else if(!left)line('div','종로5가 · 최근 상태 미확인')
   if(prior)line('div','이전 역 · '+prior.status+' · '+prior.dest+' ('+clockText(prior.source)+')')
-  if(prior&&now-prior.source<=120&&(!here||!same(here,prior)||prior.source>here.source)&&(!left||!same(left,prior)||prior.source>left.source)){
+  if(prior&&now-prior.source<=120&&(!prior.eta||prior.eta>now)&&(!here||!same(here,prior)||prior.source>here.source)&&(!left||!same(left,prior)||prior.source>left.source)){
    const phase=prior.code==='3'||prior.status.endsWith('출발')
    placeReport(toward,'approach',prior,phase?-176:-840,phase?'전역 출발':prior.code==='5'?'전역 도착':'전역 진입',now)
-  }else if((!prior||now-prior.source>120)&&next&&next.eta-now<=120&&!['0','1','2'].includes(next.code)){
+  }else if(next&&next.eta-now<=120&&!['0','1','2'].includes(next.code)&&
+    !(here&&same(here,next)&&here.source>=next.source)&&!(left&&same(left,next)&&left.source>=next.source)){
    placeReport(toward,'approach',next,-265,'도착 예정',now)
   }
   if(!here&&!left&&!prior&&!next&&rows[0]?.status)line('div',rows[0].dest+' · '+rows[0].status)
+  if(railMarks.some(m=>m.group.visible&&m.slot==='approach'&&m.group.userData.name===toward&&m.trip.timed))
+   line('div','접근 위치 추정 · 도착 미확인')
   if(next){
    const left=next.eta-now
    line('strong',next.dest+' · '+clockText(next.eta)+' 도착 예정')
@@ -955,6 +1048,7 @@ function showFleet(d,channel){
  populate(d.crowd||{})
  $('status').innerText='서울 교통 · '+channel
  updateFleet(d.vehicles||[])
+ if(buses.length&&!motionQuery.matches)$('bus').innerText+='\n'+(buses.some(b=>b.userData.replay)?'경로 추정 · 관측 구간 재생':'관측 위치 표시 · 다음 수신 대기')
  draw()
 }
 function disconnect(){
@@ -1023,7 +1117,7 @@ function animateStreet(now){
  if(!document.hidden&&now-lastStreet>=33&&stepBuses(now)){
   lastStreet=now
   if(group.visible&&actors.length&&!motionQuery.matches&&zoom>=2)poseStreet((now-walkEpoch)/1000)
-  renderer.render(S,C);paintFleet();return
+  if(mode==='bus')draw();else{renderer.render(S,C);paintFleet()}return
  }
  if(document.hidden||!group.visible||!actors.length||motionQuery.matches||zoom<2||now-lastStreet<(zoom<6?120:50))return
  lastStreet=now
