@@ -34,3 +34,31 @@ print('rail codes PASS')
 sample_trains=[dict(rows[0],btrainNo=n) for n in ('0012','0034',None,'0','invalid')]
 assert [r['train'] for r in live.arrivals(sample_trains)[0]['items']]==['0012','0034','','','']
 print('train identifiers PASS')
+
+# Two readers of overlapping routes must share the same upstream requests.
+from threading import Thread
+from urllib.request import urlopen
+from urllib.error import HTTPError
+import time
+server=live.ThreadingHTTPServer(('127.0.0.1',0),live.Viewer)
+Thread(target=server.serve_forever,daemon=True).start()
+base='http://127.0.0.1:'+str(server.server_port)
+def subscribe(_):
+ with urlopen(base+'/events?routes=262&period=180',timeout=5) as response:
+  assert response.headers.get_content_type()=='text/event-stream'
+  assert response.readline().strip()==b'event: fleet'
+  return json.loads(response.readline()[6:])
+try:
+ with patch.object(live.vault,'load',return_value=dict(rail='test',precision='test')),patch.object(live.crowd,'load',return_value={}),patch.object(live,'route',live.cached(live.route.__wrapped__)),patch.object(live,'rail',live.cached(live.rail.__wrapped__)),patch.object(live,'get',side_effect=sample) as calls:
+  with live.ThreadPoolExecutor(2) as pool:a,b=pool.map(subscribe,range(2))
+  assert a==b and len(a['vehicles'][0][5])==24 and 'private-id' not in str(a)
+  assert calls.call_count==2,calls.call_count
+  with urlopen(base+'/live?routes=262') as response:assert json.load(response)==a
+  assert calls.call_count==2
+  for params in ['routes=INVALID','period=2']:
+   try:urlopen(base+'/events?'+params)
+   except HTTPError as err:assert err.code==400
+   else:raise AssertionError('invalid subscription')
+finally:
+ server.shutdown();server.server_close()
+print('shared SSE, vehicle privacy, fallback, validation PASS')

@@ -1,11 +1,11 @@
 """Local viewer. Windows DPAPI."""
-from http.server import HTTPServer,BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from http.client import HTTPConnection
 from urllib.parse import quote,urlencode,unquote
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 import crowd
-import re,os,time,json,math,vault
+import re,os,time,json,math,vault,hmac,secrets
 from xml.etree import ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 KST=timezone(timedelta(hours=9))
@@ -57,11 +57,11 @@ def rail_result(data):
  messages=[r['status'] for side in data for r in side['items'] if r['status']]
  return dict(arrivals=data,rail=' / '.join(messages) or '도착 시간 확인 중')
 
-def only_rail():
+def only_rail(max_age=15):
  try:
   key=vault.load().get('rail')
   if not key:return dict(rail='지하철 키 필요')
-  d=rail_result(rail(key))
+  d=rail_result(rail(key,max_age=max_age))
   if any(v in json.dumps(d,ensure_ascii=False) for v in (key,unquote(key),quote(key,safe=''))):return dict(rail='응답 차단')
   return d
  except Exception:return dict(rail='도착 정보 조회 실패')
@@ -83,24 +83,31 @@ def route(key,rid):
   if math.hypot(x,y)<=1000:out.append((row.findtext('vehId') or (rid,x,y),ts,x,y,{'3':'여유','4':'보통','5':'혼잡','6':'매우 혼잡'}.get(row.findtext('congetion'),'정보 없음')))
  return out
 from urllib.parse import parse_qs
-from threading import Lock
+from threading import Lock,BoundedSemaphore
 from functools import wraps
 def cached(func,ttl=85):
- cache={}
+ cache={};locks={}
  lock=Lock()
  @wraps(func)
- def read(key,*args):
-  with lock:
+ def read(key,*args,max_age=ttl):
+  with lock:guard=locks.setdefault(args,Lock())
+  with guard:
    now=time.monotonic()
-   if args in cache and now-cache[args][0]<ttl:
+   if args in cache and now-cache[args][0]<max_age:
     return cache[args][1]
-  result=func(key,*args)
-  with lock:cache[args]=(time.monotonic(),result)
-  return result
+   result=func(key,*args)
+   cache[args]=(now,result)
+   return result
  return read
 route=cached(route)
 rail=cached(rail,15)
-def query(numbers=('262',)):
+# The browser needs a stable token only for this server session.
+session_secret=secrets.token_bytes(32)
+def vehicle_token(uid):
+ if not isinstance(uid,str):return ''
+ return hmac.digest(session_secret,uid.encode(),'sha256').hex()[:24]
+
+def query(numbers=('262',),bus_age=85,rail_age=15):
  ids=[rid for rid,n in ROUTES.items() if n in numbers]
  try:s=vault.load()
  except Exception:return dict(rail='금고 열기 실패',bus='금고 열기 실패',vehicles=[])
@@ -108,8 +115,8 @@ def query(numbers=('262',)):
  d=dict(rail='지하철 키 필요',bus='공공데이터포털 키 필요',vehicles=[])
  with ThreadPoolExecutor(6) as pool:
   occupancy=pool.submit(crowd.load)
-  train=pool.submit(rail,k) if k else None
-  jobs=[pool.submit(route,b,i) for i in ids] if b else []
+  train=pool.submit(rail,k,max_age=rail_age) if k else None
+  jobs=[pool.submit(route,b,i,max_age=bus_age) for i in ids] if b else []
   if train:
    try:d.update(rail_result(train.result()))
    except Exception:d['rail']='도착 정보 조회 실패'
@@ -122,7 +129,7 @@ def query(numbers=('262',)):
     ok+=1;d["checked"].append(ROUTES[rid])
     for uid,ts,x,y,load in rows:
      if uid not in unique or ts>unique[uid][0]:unique[uid]=(ts,x,y,load,ROUTES[rid])
-   d['vehicles']=[[round(x),round(y),ts.strftime('%H:%M:%S'),load,number] for ts,x,y,load,number in unique.values()]
+   d['vehicles']=[[round(x),round(y),ts.strftime('%H:%M:%S'),load,number,vehicle_token(uid),int(ts.timestamp())] for uid,(ts,x,y,load,number) in unique.items()]
    d['bus']=f'{ok}/{len(ids)}개 노선 · 반경 내 {len(unique)}대' if ok else '버스 조회 실패'
    if unique:d['bus']+='\n최근 제공 '+max(v[2] for v in d['vehicles'])
   d['crowd']=occupancy.result()
@@ -130,19 +137,59 @@ def query(numbers=('262',)):
   if key and any(v in json.dumps(d,ensure_ascii=False) for v in (key,unquote(key),quote(key,safe=''))):
    return dict(rail='응답 차단',bus='응답 차단',vehicles=[])
  return d
+# Per-route locks coalesce overlapping subscriptions, even with different route lists.
+streams=BoundedSemaphore(12)
+snapshot_lock=Lock()
+def snapshot(numbers,period):
+ with snapshot_lock:return query(numbers,period-1,59)
+
 class Viewer(BaseHTTPRequestHandler):
+ def stream(self,numbers,period):
+  if not streams.acquire(False):return self.send_error(503)
+  try:
+   self.send_response(200)
+   self.send_header('Content-Type','text/event-stream; charset=utf-8')
+   self.send_header('Cache-Control','no-store')
+   self.send_header('Connection','close')
+   self.end_headers()
+   self.connection.settimeout(10)
+   bus_due=rail_due=0
+   while True:
+    now=time.monotonic()
+    if now>=bus_due:
+     bus_due=now+period
+     rail_due=now+60
+     data=snapshot(numbers,period)
+     kind='fleet'
+    elif now>=rail_due:
+     rail_due=now+60
+     data=only_rail(59)
+     kind='rail'
+    else:
+     self.wfile.write(b': heartbeat\n\n')
+     self.wfile.flush()
+     time.sleep(min(10,bus_due-now,rail_due-now))
+     continue
+    self.wfile.write(('event: '+kind+'\ndata: '+json.dumps(data)+'\n\n').encode())
+    self.wfile.flush()
+  except (ConnectionError,TimeoutError):pass
+  finally:streams.release()
+
  def log_message(self,*args):pass
  def do_GET(self):
   if self.headers.get('Host')!=f'127.0.0.1:{self.server.server_port}':return self.send_error(403)
   if self.path=='/rail':
    if self.headers.get('Sec-Fetch-Site','same-origin') not in ('same-origin','none'):return self.send_error(403)
    body=json.dumps(only_rail()).encode();kind='application/json'
-  elif self.path.split('?')[0]=='/live':
+  elif self.path.split('?')[0] in ('/live','/events'):
    if self.headers.get('Sec-Fetch-Site','same-origin') not in ('same-origin','none'):return self.send_error(403)
    nums=parse_qs(self.path.partition('?')[2],keep_blank_values=True).get('routes',['262'])[0]
    numbers=set(nums.split(',')) if nums else set()
    if not numbers.issubset(ROUTES.values()):return self.send_error(400)
-   body=json.dumps(query(numbers)).encode();kind='application/json'
+   period=parse_qs(self.path.partition('?')[2]).get('period',['180'])[0]
+   if period not in ('90','180','300'):return self.send_error(400)
+   if self.path.split('?')[0]=='/events':return self.stream(numbers,int(period))
+   body=json.dumps(snapshot(numbers,int(period))).encode();kind='application/json'
   elif self.path=='/':
    body=Path(__file__).with_name('Jongno.html').read_bytes();kind='text/html'
   else:return self.send_error(404)
@@ -150,7 +197,7 @@ class Viewer(BaseHTTPRequestHandler):
   self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
  print('http://127.0.0.1:8791/')
- server=HTTPServer(('127.0.0.1',8791),Viewer)
+ server=ThreadingHTTPServer(('127.0.0.1',8791),Viewer)
  if '--open' in __import__('sys').argv:
   import webbrowser
   webbrowser.open('http://127.0.0.1:8791/')
