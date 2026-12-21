@@ -59,13 +59,13 @@ aside{max-height:86vh;overflow:auto}
 </style><div id="railControls" hidden><b>① 종로5가역<br><span id="railMode">최근 2분 상태 · 위치와 이동은 연출</span></b>
 <label>지상 투명도<input type="range" id="seeThrough" min="0" max="100" value="82"><output id="percentRail"></output></label>
 <button id="centerRail">승강장 확대</button><button id="trainDemo" aria-pressed="false">운행 시연</button></div><button id="pickBus">버스 노선 선택</button><div id="clock"><select aria-label="시간대 조명" id="timeMode"><option value="auto">서울 자동</option><option value="morning">아침</option><option value="noon">점심</option><option value="evening">저녁</option><option value="night">밤</option></select><span id="phase"></span></div><strong id="where"></strong></header>
-<aside><b id="status">서울 교통 조회 중</b><hr><div id="wx">날씨 조회 중</div><div id="stamp"></div><hr><b>① 종로5가역</b><div id="rail">도착 정보 미연결</div><button id="refreshRail" hidden>지하철 새로고침 · 1분 자동</button><hr><b>서울 시내버스</b><div id="lineList"></div><div id="bus">차량 위치 미연결</div><hr><b>거리 혼잡도</b><div id="crowd"></div></aside>
+<aside><b id="status">서울 교통 조회 중</b><hr><div id="wx">날씨 조회 중</div><div id="stamp"></div><hr><b>① 종로5가역</b><div id="rail">도착 정보 미연결</div><button id="refreshRail" hidden>지하철 새로고침 · 20초 자동</button><hr><b>서울 시내버스</b><div id="lineList"></div><div id="bus">차량 위치 미연결</div><hr><b>거리 혼잡도</b><div id="crowd"></div></aside>
 <nav><button id="home">처음</button><button id="topview">수직뷰</button><button id="names" class="on">지명</button><button id="routes" class="on">교통</button><button class="on" id="people">사람</button><button id="minus">−</button><button id="plus">＋</button></nav>
 <footer>서울특별시 교통정보 · 국토교통부 GIS건물통합정보 · 일부 높이 추정 · <a href="https://openstreetmap.org/copyright">© OpenStreetMap contributors</a> · <a href="https://open-meteo.com">Open-Meteo</a></footer>
 <script>
 const T=THREE,S=new T.Scene(),C=new T.OrthographicCamera(-1,1,1,-1,1,10000),renderer=new T.WebGLRenderer({alpha:true,antialias:true}),$=id=>document.getElementById(id),el=renderer.domElement
 document.body.prepend(el);renderer.setPixelRatio(Math.min(devicePixelRatio,2));C.up.set(0,0,1)
-let rotating=false,seeRail=false,paintFleet=()=>{},layers=[],marks=[],zoom,pitch,yaw,x,y
+let cameraDirty=false,rotating=false,seeRail=false,paintFleet=()=>{},layers=[],marks=[],zoom,pitch,yaw,x,y
 for(let [color,points] of Object.entries(model.mesh)){
  let g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(points,3));g.computeVertexNormals()
  // Cool contact shading at the foot of façades; leave road and roof colors intact.
@@ -163,7 +163,13 @@ function reset(){clearPlace();zoom=1.08;pitch=Math.asin(1/Math.sqrt(3));yaw=Math
 onresize=()=>{renderer.setSize(innerWidth,innerHeight);draw()};reset();onresize()
 $('home').onclick=reset;$('topview').onclick=()=>{clearPlace();pitch=1.5707;yaw=0;zoom=.84;x=y=0;draw()}
 for(let id of ['names','routes'])$(id).onclick=()=>{$(id).classList.toggle('on');layers.forEach(m=>m.visible=$('routes').classList.contains('on'));if(id==='routes')poseStreet(motionQuery.matches?0:(performance.now()-walkEpoch)/1000);draw()}
-function scale(f){zoom=Math.min(70,Math.max(.55,zoom*f));draw()}
+// Manual camera gestures take over from vehicle tracking. Coalesce pointer
+// events so motion and the new camera pose are drawn in the same frame.
+function manualCamera(){
+ if(mode==='bus'){mode='';$('where').innerText=''}
+ cameraDirty=true
+}
+function scale(f){zoom=Math.min(70,Math.max(.55,zoom*f));manualCamera()}
 $('minus').onclick=()=>scale(.8);$('plus').onclick=()=>scale(1.25);el.onwheel=e=>scale(Math.exp(-e.deltaY*.001))
 el.oncontextmenu=e=>e.preventDefault()
 const pointers=new Map()
@@ -173,7 +179,7 @@ function setRotating(active){
  if(!lens)return
  lens.domElement.style.visibility=active?'hidden':'visible'
  if(active)positionEvents()
- else if(seeRail)draw()
+ else if(seeRail)cameraDirty=true
 }
 el.onpointerdown=e=>{
  el.setPointerCapture(e.pointerId);pointers.set(e.pointerId,e)
@@ -185,6 +191,8 @@ el.onpointerup=el.onpointercancel=el.onlostpointercapture=e=>{
 window.addEventListener('blur',()=>{pointers.clear();setRotating(false)})
 el.onpointermove=e=>{let prev=pointers.get(e.pointerId);if(!prev)return;let other=[...pointers.values()].find(a=>a!==prev);pointers.set(e.pointerId,e)
 let dx=e.clientX-prev.clientX,dy=e.clientY-prev.clientY
+if(!dx&&!dy)return
+manualCamera()
 if(other){let d=a=>Math.hypot(a.clientX-other.clientX,a.clientY-other.clientY);scale(d(e)/Math.max(d(prev),1))}
 if(e.buttons===2||e.shiftKey||other){setRotating(false);let k=C.right*2/innerWidth;x-=k*(dx*Math.cos(yaw)+dy*Math.sin(yaw)/Math.sin(pitch));y+=k*(dy*Math.cos(yaw)/Math.sin(pitch)-dx*Math.sin(yaw))}
 else if(dx||dy){
@@ -192,7 +200,7 @@ else if(dx||dy){
  pitch=Math.min(1.5707,Math.max(.18,pitch+dy*.006))
  if(seeRail)setRotating(true)
 }
-draw()}
+}
 $('place').onchange=()=>{
  let i=$('place').selectedIndex;if(!i)return reset()
  let a=[null,[744,22,1.06,.46,21,15],[-637,435,-.16,.56,12,8],[-155,-98,.55,.78,4.95,7],[748,-445,.52,.79,5.3,14],[666,-250,1.05,.43,6.4,79],[-521,-203,2.12,.92,8,16],[55,62,Math.PI/4,Math.asin(1/Math.sqrt(3)),10,10],[-200,-79,2.61,.63,38,3],[...boarding[model.stopData.findIndex(p=>p.ars==='01020')].slice(0,2),Math.PI+.29,.78,63,3.3]][i]
@@ -546,7 +554,7 @@ function switchDemo(on){
  if(on)demoPose(demoStart)
  paintRail()
 }
-function stepRail(t){
+function stepRail(t,deferPaint=false){
  if(!seeRail||motionQuery.matches||!Number($('seeThrough').value)||t-lastTrainFrame<33)return
  let dirty=demo
  if(demo)demoPose(t)
@@ -555,7 +563,7 @@ function stepRail(t){
   item.trip.done=!moveReport(item,t)
   dirty=true
  }
- if(dirty){lastTrainFrame=t;paintRail()}
+ if(dirty){lastTrainFrame=t;if(!deferPaint&&!rotating)paintRail()}
 }
 let railStamp=''
 function syncRail(){
@@ -921,7 +929,7 @@ function focusVehicle(kind){
   chosen=(chosen+1)%buses.length;const m=buses[chosen];focusNo=m.userData.no
   yaw=m.rotation.z+.54;pitch=.63;zoom=innerWidth<650?57:69
   x=m.position.x-8*Math.sin(yaw);y=m.position.y+8*Math.cos(yaw)
-  $('where').innerText=focusNo+'번 버스 · '+m.userData.tm+' · 차내 '+m.userData.load+' · 도로 보정 '+m.userData.offset+'m · 승객 연출'+(seeRail?' · 지하철 투시 약화':'')
+  $('where').innerText=focusNo+'번 버스 추적 중 · '+m.userData.tm+' · 차내 '+m.userData.load+' · 도로 보정 '+m.userData.offset+'m · 승객 연출'+(seeRail?' · 지하철 투시 약화':'')
  }
  draw()
 }
@@ -1119,22 +1127,26 @@ if(online){
 toggleRail(true,true)
 $('trainDemo').onclick=()=>{switchDemo(!demo);if(demo)railFocus()}
 switchDemo(!online)
-// Render only the moving surface. Labels and the separate rail lens remain static.
-let lastStreet=0
-function animateStreet(now){
+let lastStreet=0,lastBusFrame=0
+function animateStreet(){
  requestAnimationFrame(animateStreet)
- if(!document.hidden)stepRail(now)
- if(!document.hidden&&now-lastStreet>=33&&stepBuses(now)){
-  lastStreet=now
-  if(group.visible&&actors.length&&!motionQuery.matches&&zoom>=2)poseStreet((now-walkEpoch)/1000)
-  if(mode==='bus')draw();else{renderer.render(S,C);paintFleet()}return
- }
- if(document.hidden||!group.visible||!actors.length||motionQuery.matches||zoom<2||now-lastStreet<(zoom<6?120:50))return
- lastStreet=now
- poseStreet((now-walkEpoch)/1000)
- renderer.render(S,C)
- if($('routes').classList.contains('on')){
-  renderer.autoClear=false;renderer.render(traffic,C);renderer.autoClear=true
+ if(document.hidden)return
+ const now=performance.now()
+ const moving=(cameraDirty||now-lastBusFrame>=33)&&stepBuses(now)
+ if(moving)lastBusFrame=now
+ const full=cameraDirty||(moving&&mode==='bus')
+ stepRail(now,full)
+ const walk=group.visible&&actors.length&&!motionQuery.matches&&now-lastStreet>=(zoom<2?200:zoom<6?120:50)
+ if(walk){lastStreet=now;poseStreet((now-walkEpoch)/1000)}
+ if(full){
+  cameraDirty=false
+  draw()
+ }else if(moving||walk){
+  renderer.render(S,C)
+  if(moving)paintFleet()
+  else if($('routes').classList.contains('on')){
+   renderer.autoClear=false;renderer.render(traffic,C);renderer.autoClear=true
+  }
  }
 }
 requestAnimationFrame(animateStreet)
