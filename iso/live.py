@@ -53,8 +53,8 @@ def arrivals(rows):
   out.append(dict(toward=toward,items=items))
  return out
 
-def position_rows(key):
- path='/api/subway/'+quote(key,safe='')+'/json/realtimePosition/0/1000/'+quote('1호선')
+def position_rows(key,line=1):
+ path='/api/subway/'+quote(key,safe='')+'/json/realtimePosition/0/1000/'+quote(f'{line}호선')
  return json.loads(get('swopenapi.seoul.go.kr',path))['realtimePositionList']
 
 def train_id(value):
@@ -124,28 +124,49 @@ def consolidate(items):
    result['status']=next((r['status'] for r in group if r['status']),'')
   yield result
 
+# Only forward reports for platforms present in the diorama.
+def network_positions(line,rows):
+ stations={'종로5가'} if line==1 else set()
+ stations.update(name for name,lines in NEARBY.values() if line in lines)
+ latest={}
+ for r in rows:
+  if not isinstance(r,dict) or str(r.get('subwayId'))!=str(1000+line):continue
+  num=train_id(r.get('trainNo'))
+  ts=recent(r.get('recptnDt'))
+  direction=str(r.get('updnLine'))
+  state=str(r.get('trainSttus'))
+  if not num or not ts or direction not in ('0','1') or state not in ('0','1','2','3'):continue
+  source=int(ts.timestamp())
+  if num in latest and source<latest[num]['source']:continue
+  latest[num]=dict(line=line,train=num,station=str(r.get('statnNm') or '').split('(')[0].strip(),
+                   direction=int(direction),state=int(state),source=source,dest=str(r.get('statnTnm') or '')[:16])
+ now=time.time()
+ return [r for r in latest.values() if r['station'] in stations and now-r['source']<=120]
+
 def rail(key):
- with ThreadPoolExecutor(2) as pool:
+ network={}
+ with ThreadPoolExecutor(6) as pool:
   arrivals_job=pool.submit(station_arrivals,key)
-  positions_job=pool.submit(position_rows,key)
+  jobs={i:pool.submit(position_rows,key,i) for i in range(1,6)}
   try:data=arrivals_job.result();has_arrivals=True
   except Exception:data=arrivals([]);has_arrivals=False
-  try:
-   rows=positions_job.result()
-   if not isinstance(rows,list):raise ValueError()
-   data=merge_positions([dict(side,items=list(side['items'])) for side in data],rows)
-   has_positions=True
-  except Exception:
-   if not has_arrivals:raise ValueError('rail feeds unavailable') from None
-   has_positions=False
+  for line,job in jobs.items():
+   try:
+    rows=job.result()
+    if not isinstance(rows,list):continue
+    network[str(line)]=network_positions(line,rows)
+    if line==1:data=merge_positions([dict(side,items=list(side['items'])) for side in data],rows)
+   except Exception:continue
+  if not network and not has_arrivals:raise ValueError('rail feeds unavailable')
   for side in data:
    side['items']=list(consolidate(side['items']))
-   side.update(hasPositions=has_positions,hasArrivals=has_arrivals)
-  return data
+   side.update(hasPositions='1' in network,hasArrivals=has_arrivals)
+  return data,network
 
-def rail_result(data):
+def rail_result(result):
+ data,network=result
  messages=[r['status'] for side in data for r in side['items'] if r['status']]
- return dict(arrivals=data,rail=' / '.join(messages) or '도착 시간 확인 중')
+ return dict(arrivals=data,network=network,rail=' / '.join(messages) or '도착 시간 확인 중')
 
 def only_rail(max_age=15):
  try:
@@ -273,6 +294,57 @@ snapshot_lock=Lock()
 def snapshot(numbers,period):
  with snapshot_lock:return query(numbers,period-1,19)
 
+# One request per selected interchange, shared by all lines at the station.
+NEARBY = {
+ '1': ('동대문', (1, 4)),
+ '2': ('을지로4가', (2, 5)),
+ '3': ('동대문역사문화공원', (2, 4, 5)),
+ '4': ('종로3가', (1, 3, 5)),
+ '5': ('을지로3가', (2, 3)),
+}
+
+def nearby_text(rows, station):
+ name, lines = NEARBY[station]
+ groups = {}
+ for row in rows:
+  if not isinstance(row, dict) or str(row.get('statnNm','')).split('(')[0].strip()!=name:
+   continue
+  sid = str(row.get('subwayId'))
+  if sid not in {str(1000+n) for n in lines}:continue
+  stamp = recent(row.get('recptnDt'))
+  if not stamp or (datetime.now(KST)-stamp).total_seconds()>120:continue
+  direction=str(row.get('updnLine') or '')
+  if direction not in ('내선','외선','상행','하행'):continue
+  label=str(row.get('trainLineNm') or '').split(' - ')[0].strip()[:16]
+  message=str(row.get('arvlMsg2') or '').strip()[:32]
+  if not message:continue
+  key=(int(sid)-1000,direction)
+  if key not in groups:groups[key]=(stamp,label,message)
+ if not groups:return '최근 2분 도착 정보 없음'
+ result=[name+' · 서울시 제공 시각']
+ for (line,direction),(stamp,label,message) in sorted(groups.items()):
+  result.append(f'{line}호선 {direction} {label} · {message} ({stamp:%H:%M:%S})')
+ return '\n'.join(result)
+
+def nearby_fetch(key,station):
+ name,_=NEARBY[station]
+ path='/api/subway/'+quote(key,safe='')+'/json/realtimeStationArrival/0/30/'+quote(name)
+ rows=json.loads(get('swopenapi.seoul.go.kr',path))['realtimeArrivalList']
+ return nearby_text(rows,station)
+
+nearby_cached=cached(nearby_fetch,20)
+def nearby_station(station):
+ try:
+  key=vault.load().get('rail')
+  if not key:return dict(text='지하철 키 필요')
+  text=nearby_cached(key,station)
+  if any(token and token in text for token in (key,unquote(key),quote(key,safe=''))):
+   return dict(text='응답 차단')
+  return dict(text=text)
+ except Exception:
+  return dict(text='도착 조회 실패')
+
+
 class Viewer(BaseHTTPRequestHandler):
  def stream(self,numbers,period):
   if not streams.acquire(False):return self.send_error(503)
@@ -310,7 +382,12 @@ class Viewer(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def do_GET(self):
   if self.headers.get('Host')!=f'127.0.0.1:{self.server.server_port}':return self.send_error(403)
-  if self.path=='/rail':
+  if self.path.split('?')[0]=='/nearby':
+   if self.headers.get('Sec-Fetch-Site','same-origin') not in ('same-origin','none'):return self.send_error(403)
+   station=parse_qs(self.path.partition('?')[2]).get('station',[''])[0]
+   if station not in NEARBY:return self.send_error(400)
+   body=json.dumps(nearby_station(station)).encode();kind='application/json'
+  elif self.path=='/rail':
    if self.headers.get('Sec-Fetch-Site','same-origin') not in ('same-origin','none'):return self.send_error(403)
    body=json.dumps(only_rail()).encode();kind='application/json'
   elif self.path.split('?')[0] in ('/live','/events'):
