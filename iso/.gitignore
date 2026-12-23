@@ -2,7 +2,9 @@
 !/.gitignore
 !/Jongno.html
 !/Jongno-Market.blend
-!/model.json
+!/model.js
+!/app.js
+!/model_tool.py
 !/people.json
 !/crowd_snapshot.json
 !/LICENSE-three.txt

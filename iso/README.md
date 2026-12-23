@@ -1,4 +1,9 @@
 # 종로5가역 · 전철과 버스, 광장시장, 시간대별 조명
+
+`Jongno.html`, `app.js`, `model.js`는 같은 폴더에 두세요. 최신 Chrome이나 Edge에서 직접 열 수 있습니다. HTML 한 파일만 공유하려면 이 폴더에서 `python model_tool.py standalone`을 실행하고 생성된 `Jongno-standalone.html`을 보내세요. 변경 후에는 다시 생성하세요.
+
+저장소에는 모델을 무손실 압축한 `model.js`만 포함합니다. 편집하려면 `python model_tool.py unpack`으로 `model.json`을 복원하고, 편집 후 `python model_tool.py pack`으로 다시 압축하세요. `python model_tool.py check`는 압축을 풀어 JSON과 파일 크기를 검사하고 로컬 원본이 있으면 바이트 단위로 비교합니다. 원본이 다르면 백업 후에만 `unpack --force`로 덮어쓰세요.
+
 Windows에서 압축을 풀고 디오라마 실행.cmd를 더블클릭하세요. Python 3.10 이상과 Tk가 필요합니다. http://127.0.0.1:8791/ 에서 열립니다. 종료는 콘솔에서 Ctrl+C입니다. Jongno.html을 직접 열면 교통과 혼잡도는 저장된 자료로 표시됩니다. 다시 조회하려면 디오라마 실행.cmd를 이용하세요. 날씨는 온라인에서 조회합니다.
 
 [서울시 1~5호선 열차 위치정보](https://data.seoul.go.kr/dataList/OA-12601/A/1/datasetView.do)와 종로5가 도착정보를 같은 지하철 키로 약 20초마다 조회합니다. 한 번에 위치 5건과 도착 1건을 요청하므로 연속 이용 시 시간당 약 1,080건입니다. 같은 서버에서 조회 결과를 공유합니다. 같은 방향과 열차번호의 기록을 시각순으로 대조합니다. 화면의 **#번호**는 열차번호이며 **위치**는 열차 위치 API에서 받은 역 상태입니다. 한쪽 조회가 실패하면 나머지 정보와 연결 상태를 표시합니다. 버스는 별도 주기로 조회합니다.

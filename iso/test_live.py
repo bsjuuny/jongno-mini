@@ -96,6 +96,15 @@ def subscribe(_):
   assert response.readline().strip()==b'event: fleet'
   return json.loads(response.readline()[6:])
 try:
+ from pathlib import Path
+ for asset in ('app.js','model.js'):
+  with urlopen(base+'/'+asset,timeout=5) as response:
+   assert response.headers.get_content_type()=='text/javascript'
+   assert response.read()==Path(__file__).with_name(asset).read_bytes()
+ for private in ('model.json','../live.py'):
+  try:urlopen(base+'/'+private,timeout=5)
+  except HTTPError as err:assert err.code==404
+  else:raise AssertionError('unexpected public file')
  with patch.object(live.vault,'load',return_value=dict(rail='test',precision='test')),patch.object(live.crowd,'load',return_value={}),patch.object(live,'route',live.cached(live.route.__wrapped__)),patch.object(live,'rail',live.cached(live.rail.__wrapped__)),patch.object(live,'get',side_effect=sample) as calls:
   with live.ThreadPoolExecutor(2) as pool:a,b=pool.map(subscribe,range(2))
   assert a==b and len(a['vehicles'][0][5])==24 and 'private-id' not in str(a)

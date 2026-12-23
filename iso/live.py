@@ -399,6 +399,8 @@ class Viewer(BaseHTTPRequestHandler):
    if period not in ('10','30','90','180','300'):return self.send_error(400)
    if self.path.split('?')[0]=='/events':return self.stream(numbers,int(period))
    body=json.dumps(snapshot(numbers,int(period))).encode();kind='application/json'
+  elif self.path in ('/model.js','/app.js'):
+   body=Path(__file__).with_name(self.path[1:]).read_bytes();kind='text/javascript'
   elif self.path=='/':
    body=Path(__file__).with_name('Jongno.html').read_bytes();kind='text/html'
   else:return self.send_error(404)
