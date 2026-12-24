@@ -835,13 +835,17 @@ function chooseMetro(idx,code='',single=false){
  if(demo){demoStart=performance.now();poseNetwork(demoStart)}
  draw()
 }
+// Keep all four 20 m cars on the modeled track at clipped platforms (203).
+function stopCenter(distance,end){
+ return Math.max(40,Math.min(end-40,distance))
+}
 function createSamples(){
  if(demoFleet.length)return
  for(let i=1;i<=5;i++){
   const line=metro.lines[i],ps=line.points,dist=[0]
   for(let j=1;j<ps.length;j++)dist.push(dist[j-1]+Math.hypot(ps[j][0]-ps[j-1][0],ps[j][1]-ps[j-1][1]))
   const end=dist[dist.length-1]
-  const stations=metro.stations.flatMap(st=>st.stops.filter(a=>+a[0][0]===i).map(a=>a[4])).sort((a,b)=>a-b)
+  const stations=metro.stations.flatMap(st=>st.stops.filter(a=>+a[0][0]===i).map(a=>stopCenter(a[4],end))).sort((a,b)=>a-b)
   const sample=cars.map(data=>vehicle(data))
   for(const sign of [-1,1]){
    const group=new T.Group();group.visible=false;lineGroups[i].add(group)
@@ -862,7 +866,7 @@ function poseNetwork(now){
   group.visible=demo
   if(!demo)continue
   
-  const anchor=metro.stations[focusStation].stops.find(s=>+s[0][0]===line)?.[4]??stations[0]
+  const anchor=stopCenter(metro.stations[focusStation].stops.find(s=>+s[0][0]===line)?.[4]??stations[0],end)
   const seq=sign>0?stations:stations.map(v=>end-v).reverse()
   const target=sign>0?anchor:end-anchor
   const elapsed=motionQuery.matches?0:(now-demoStart)/1000
@@ -924,11 +928,11 @@ function acceptNetwork(network){
   }else if(item.source<source&&item.group.visible&&!motionQuery.matches){
    item.previous=item.u;item.changed=now;item.delta=null
   }
-  const at=stop[4]
+  const at=stopCenter(stop[4],item.end)
   const next=item.stations.filter(v=>(v-at)*sign>1).sort((a,b)=>(a-b)*sign)[0]
   Object.assign(item,{source,sign,state,at,next})
   item.short=line+'호선 #'+train
-  item.long=item.short+' · '+station+' '+['진입','도착','출발','전역 출발'][state]+' '+clockText(source)
+  item.long=item.short+' · '+station+' '+['진입','도착','출발','전역 출발'][state]+' '+clockText(source)+(state===1?'':' · 위치 추정')
   item.badge.textContent=item.short
   item.badge.title=dest+' · '+clockText(source)+' 기준'
  }
@@ -938,6 +942,13 @@ function acceptNetwork(network){
 function removeMetro(key,item){
  item.group.parent.remove(item.group);item.badge.remove();trackedMetro.delete(key)
 }
+// Brake over the last 48 m. Reaching the estimate never changes the feed status.
+function railDistance(age,distance){
+ const travel=age*12
+ if(travel<=distance-48)return travel
+ const remaining=Math.max(0,distance+48-travel)
+ return distance-remaining*remaining/192
+}
 function stepNetwork(){
  const now=Date.now()/1000
  let dirty=false
@@ -946,8 +957,8 @@ function stepNetwork(){
   if(now-source>120){removeMetro(key,item);dirty=true;continue}
   // Station reports are anchors. Never claim arrival at an unreported stop.
   const age=motionQuery.matches?0:Math.max(0,now-source)
-  const offset=state===3?Math.min(-80,-520+age*12):state===0?Math.min(0,-132+age*11):
-    Math.min(next==null?Infinity:Math.abs(next-at)*.88,Math.max(0,age-(state===1?25:0))*12)
+  const offset=state===1?0:state===3?railDistance(age,520)-520:state===0?railDistance(age,132)-132:
+    railDistance(age,next==null?Infinity:Math.abs(next-at))
   const target=at+sign*offset
   if(item.delta===null&&item.previous!=null)item.delta=item.previous-target
   const estimate=target+(motionQuery.matches?0:item.delta||0)*Math.max(0,1-(now-(item.changed||0))/4)
@@ -958,8 +969,8 @@ function stepNetwork(){
   dirty=true;item.u=u;group.visible=visible
   if(!visible)continue
   positionConsist(item,u)
-  const car=group.children.find(c=>c.visible)
-  if(car)point.copy(car.position)
+  const visibleCars=group.children.filter(c=>c.visible)
+  if(visibleCars.length)point.lerpVectors(visibleCars[0].position,visibleCars.at(-1).position,.5)
   else group.visible=false
  }
  if(dirty)updateRailCaption()
