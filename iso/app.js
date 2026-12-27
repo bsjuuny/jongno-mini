@@ -157,7 +157,7 @@ $('place').onchange=()=>{
 }
 const hemi=S.children.find(o=>o.isHemisphereLight)
 hemi.position.set(0,0,1)
-let cloudDim=1
+let cloudDim=1,snowLight=0
 const palettes={
  morning:['아침',0xffbb80,2.45,[900,-450,560],0xffedd9,0xc68e87,1.53,'#fff1cd','#e2b6b0',.15],
  noon:['점심',0xfff3d9,2.25,[-280,-490,1200],0xe4f6ff,0xe1c7ad,1.85,'#fffced','#b2d4dc',0],
@@ -174,10 +174,15 @@ function refreshLight(){
  $('phase').innerText=(chosen==='auto'?'서울 '+now.toISOString().slice(11,16)+' · '+name:name+' 조명 미리보기')
  document.body.dataset.time=mode
  document.body.style.background='radial-gradient(ellipse at 50% 42%,'+center+','+edge+')'
- light.color.setHex(sunColor);light.position.set(...pos);light.intensity=strength*cloudDim
- hemi.color.setHex(sky);hemi.groundColor.setHex(ground);hemi.intensity=power
+ light.color.setHex(sunColor).lerp(new T.Color(0xe2efff),snowLight*.76);light.position.set(...pos);light.intensity=strength*cloudDim
+ hemi.color.setHex(sky).lerp(new T.Color(0xe4f3ff),snowLight*.75);hemi.groundColor.setHex(ground).lerp(new T.Color(0xaac6de),snowLight*.45);hemi.intensity=power
  for(let m of S.children){
   if(!m.isMesh||!m.material.emissive)continue
+  if(m.userData.snowCover){
+   m.material.emissive.setHex(0xcde9ff)
+   m.material.emissiveIntensity=m.userData.snowCover*(mode==='night'?.08:.24)
+   continue
+  }
   let color=m.material.color.getHexString()
   m.material.emissive.setHex(litWindows.has(color)?0xffac38:0xffb363)
   m.material.emissiveIntensity=litWindows.has(color)?lit*1.55:otherWindows.has(color)?lit*(color==='36647c'?.92:.11):0
@@ -214,29 +219,170 @@ function skyType(code){
  if(code>=50)return 'rain'
  return code>=45?'fog':code>=2?'clouds':'clear'
 }
+// Seoul local timestamps mark the end of each 15-minute accumulation.
+function snowReport({current:t,minutely_15:series}){
+ const valid=n=>Number.isFinite(n)&&n>=0
+ const depth=valid(t.snow_depth)?t.snow_depth*100:null
+ const end=series?.time?.indexOf(t.time)??-1
+ function sum(count){
+  if(!count)return 0
+  if(!Number.isInteger(count)||count<0||end<count-1)return null
+  let cm=0
+  for(let j=0;j<count;j++){
+   const v=series.snowfall?.[end-j]
+   if(!valid(v)||Date.parse(t.time+'+09:00')-Date.parse(series.time[end-j]+'+09:00')!==900000*j)return null
+   cm+=v
+  }
+  return cm
+ }
+ const elapsed=Number(t.time.slice(11,13))*4+Number(t.time.slice(14,16))/15
+ return {depth,hour:sum(4),today:sum(elapsed)}
+}
+const snowPreview={
+ flurry:['snow',.5,.2],snow:['snow',4,1.2],blizzard:['snow',14,4],settled:['clear',6,0]
+}
+const cmText=n=>n==null?'미제공':n>0&&n<.05?'<0.1 cm':n.toFixed(1)+' cm'
+const pavement=new Set(['b4ad99','f0e1bd','d7c8a8','b9aa91','e5d6b7','d7c8b1','cbc3b3'])
+const roads=new Set(['51667a','526779','516779'])
+const snowWhite=new T.Color(0xeaf5ff)
+let tracks=null,roadMask=null,trackLevel=-1
+const busRoof=new T.MeshStandardMaterial({color:snowWhite,transparent:true,opacity:0,depthWrite:false})
+const weatherAge=t=>Date.now()-Date.parse(t+'+09:00')
+const maxWeatherAge=2*3600000
+let lastDepth=null,thaw=null,thawTimer
+function displayedDepth(){
+ if(!lastDepth||weatherAge(lastDepth.time)>maxWeatherAge)return 0
+ if(!thaw)return lastDepth.depth
+ const f=Math.min(1,(performance.now()-thaw.start)/thaw.duration)
+ return thaw.from+(lastDepth.depth-thaw.from)*f
+}
+function updateSnow(t){
+ const depth=t.snow.depth
+ if(depth==null)return
+ const from=displayedDepth()
+ lastDepth={time:t.time,depth}
+ clearInterval(thawTimer)
+ thaw=null
+ // Only interpolate a measured decline. The panel always shows the model value.
+ if(depth>=from||calm.matches)return
+ thaw={from,start:performance.now(),duration:Math.max(30000,150000-20000*t.temperature_2m)}
+ thawTimer=setInterval(()=>{
+  if(performance.now()-thaw.start>=thaw.duration||calm.matches){
+   clearInterval(thawTimer);thaw=null
+  }
+  if($('weatherMode').value==='auto')syncClimate()
+ },5000)
+}
+// Project simulated tire marks onto asphalt only, along the stored bus paths.
+function tireMap(depth){
+ // Rasterize the union of road triangles once. Inset the cleared lane so
+ // snow follows the curbs without outlining the internal triangle seams.
+ const level=Math.min(16,Math.round(depth*2)/2)
+ if(tracks&&trackLevel===level)return tracks
+ trackLevel=level
+ if(!roadMask){
+  roadMask=new Path2D()
+  for(const color of roads){
+   const v=model.mesh[color]||[]
+   for(let i=0;i<v.length;i+=9){
+    const [x,y,z,u,w,h,p,q]=v.slice(i,i+8)
+    if((u-x)*(q-y)<(w-y)*(p-x))continue
+    roadMask.moveTo(x,y);roadMask.lineTo(u,w);roadMask.lineTo(p,q);roadMask.closePath()
+   }
+  }
+ }
+ const canvas=tracks?.image||document.createElement('canvas')
+ canvas.width=canvas.height=2048
+ const ctx=canvas.getContext('2d')
+ const mix=(base,k)=>'#'+new T.Color(base).lerp(snowWhite,k).getHexString()
+ ctx.fillStyle=mix(0x51667a,Math.min(.96,level*.43));ctx.fillRect(0,0,2048,2048)
+ ctx.translate(1024,1024);ctx.scale(1,-1)
+ ctx.save()
+ const bank=Math.min(2.4,.5+level*.32)
+ for(const [dx,dy] of [[bank,0],[-bank,0],[0,bank],[0,-bank]]){
+  ctx.translate(dx,dy);ctx.clip(roadMask);ctx.translate(-dx,-dy)
+ }
+ ctx.fillStyle=mix(0x51667a,Math.min(.66,level*.048))
+ ctx.fillRect(-1024,-1024,2048,2048)
+ ctx.restore()
+ ctx.strokeStyle='#405164';ctx.globalAlpha=Math.min(.8,level*.16);ctx.lineWidth=.8;ctx.lineCap='round'
+ ctx.beginPath()
+ for(const [x,y,r] of model.busPaths){
+  const c=Math.cos(r),s=Math.sin(r)
+  for(const side of [-1,1]){
+   const a=x-side*s,b=y+side*c
+   ctx.moveTo(a-1.7*c,b-1.7*s);ctx.lineTo(a+1.7*c,b+1.7*s)
+  }
+ }
+ ctx.stroke()
+ if(tracks){tracks.needsUpdate=true;return tracks}
+ tracks=new T.CanvasTexture(canvas)
+ tracks.colorSpace=T.SRGBColorSpace
+ tracks.anisotropy=4
+ return tracks
+}
+function roadSnow(obj,depth){
+ const mat=obj.material,g=obj.geometry
+ if(depth>=.25&&!g.attributes.uv){
+  const pos=g.attributes.position,uv=new Float32Array(pos.count*2)
+  for(let j=0;j<pos.count;j++){
+   uv[2*j]=.5+pos.getX(j)/2048;uv[2*j+1]=.5+pos.getY(j)/2048
+  }
+  g.setAttribute('uv',new T.BufferAttribute(uv,2))
+ }
+ if(depth>=.25){
+  const map=tireMap(depth)
+  if(mat.map!==map){mat.map=map;mat.needsUpdate=true}
+  mat.color.setHex(0xffffff)
+ }else if(mat.map){mat.map=null;mat.needsUpdate=true}
+}
 function syncClimate(){
  const t=climate.live,choice=$('weatherMode').value,seas=$('seasonMode').value
  const month=new Date(Date.now()+32400000).getUTCMonth()+1
  const season=seas==='auto'?(month<3||month===12?'winter':month<6?'spring':month<9?'summer':'autumn'):seas
- const kind=choice==='auto'?(t?skyType(t.weather_code):'clear'):choice
+ const preset=snowPreview[choice],auto=choice==='auto'
+ const kind=auto?(t?skyType(t.weather_code):'clear'):(preset?.[0]??choice)
+ const depth=auto?(t?displayedDepth():0):(preset?.[1]??0)
+ const rate=auto?(t?.snow.hour??(Number.isFinite(t?.snowfall)&&t.snowfall>=0&&t.interval>0?t.snowfall*3600/t.interval:0)):(preset?.[2]??0)
+ Object.assign(climate,{depth,snowRate:rate})
+ const report=t?.snow
+ const today=new Date(Date.now()+32400000).toISOString().slice(0,10)
+ const day=t?.time.slice(0,10)===today?'오늘':t?.time.slice(5,10)
+ const retained=report?.depth===null&&lastDepth&&weatherAge(lastDepth.time)<=maxWeatherAge
+ const depthLabel=retained?'이전 적설 '+cmText(lastDepth.depth)+' ('+lastDepth.time.slice(11)+')':'적설 '+cmText(report?.depth)
+ $('snowReport').textContent=report?depthLabel+'\n최근 1시간 강설 '+cmText(report.hour)+'\n'+day+' 누적 강설 '+cmText(report.today):''
  const speed=choice==='wind'?8:choice==='auto'?t?.wind_speed_10m||0:kind==='clear'?0:2.6
  Object.assign(climate,{season,kind,speed,heading:choice==='auto'?(t?.wind_direction_10m??270):270,rate:choice==='auto'?t?.precipitation||0:2})
  const preview=choice!=='auto'||seas!=='auto'
- $('climateState').textContent=(preview?'미리보기 · ':'')+seasonNames[season]+' · '+(choice==='auto'&&!t?'날씨 미연결':skyLabels[kind])
+ $('climateState').textContent=(preview?'미리보기 · ':'')+seasonNames[season]+' · '+(auto&&!t?'날씨 미연결':skyLabels[kind])+(preset||depth>0?' · '+(retained&&auto?'이전 적설 ':'적설 ')+cmText(depth):'')
  $('climateState').dataset.test=kind
+ snowLight=1-Math.exp(-depth/1.5)
  cloudDim=kind==='clear'?1:kind==='wind'?.94:kind==='clouds'?.8:kind==='storm'?.52:.68
  for(const obj of S.children){
   const c=obj.userData.cityColor
   if(!c)continue
-  const idx=foliage.indexOf(c),snow=kind==='snow'
-  if(idx>=0)obj.material.color.set('#'+seasons[season][idx]).lerp(new T.Color(0xe8eff0),snow?.62:0)
-  else if(roofTints.has(c)||c==='f0e1bd')obj.material.color.set('#'+c).lerp(new T.Color(0xe3edf0),snow?.8:season==='winter'?.12:0)
-  else if(c==='51667a'||c==='526779'||c==='b4ad99'){
-   const wet=['rain','storm','mixed'].includes(kind)
-   obj.material.color.set('#'+c).multiplyScalar(wet?.62:1)
-   obj.material.roughness=wet?.35:.86
+  const idx=foliage.indexOf(c),mat=obj.material
+  const cover=1-Math.exp(-depth/1.05)
+  obj.userData.snowCover=0
+  if(idx>=0){
+   obj.userData.snowCover=cover*.78
+   mat.color.set('#'+seasons[season][idx]).lerp(snowWhite,cover*.89)
+  }
+  else if(roofTints.has(c)||['a1a699','8a958d','d1cec1','95968b'].includes(c)){
+   obj.userData.snowCover=cover
+   mat.color.set('#'+c).lerp(snowWhite,cover)
+  }
+  else if(pavement.has(c)||roads.has(c)){
+   const wet=['rain','storm','mixed'].includes(kind),road=roads.has(c)
+   const cover=road?0:.96*(1-Math.exp(-depth/1.45))
+   obj.userData.snowCover=cover
+   mat.color.set('#'+c).multiplyScalar(wet?.62:1).lerp(snowWhite,cover)
+   mat.roughness=wet&&cover<.3?.35:.86
+   if(road)roadSnow(obj,depth)
   }
  }
+ curbMat.color.setHex(0xe4dece).lerp(snowWhite,Math.min(.95,depth/5))
+ if(busRoof)busRoof.opacity=Math.min(.95,depth/5)
  climate.last=0;climate.dirty=true
  refreshLight()
 }
@@ -269,14 +415,15 @@ function paintClimate(now){
  air.clearRect(0,0,w,h)
  if(cloudy){
   air.fillStyle=kind==='fog'?'rgba(209,222,229,.33)':snow?'rgba(205,227,245,.10)':'rgba(33,57,83,.13)';air.fillRect(0,0,w,h)
-  air.globalAlpha=kind==='clouds'?.54:.28
+  air.globalAlpha=(kind==='clouds'?.54:.28)*(1-.6*snowLight)
   for(let j=0;j<8;j++){
    const width=Math.min(540,w*.54)*(1+(j%3)*.16)
    air.drawImage(cloudSprite,wrap(j*.317*w+t*flow*(3+j*.17),w+width)-width,(-.1+((j*17)%11)*.044)*h+Math.sin(j+t*.06)*15,width,width*.47)
   }
   air.globalAlpha=1
  }
- let count=Math.min(1400,Math.round(area*(rain?560+Math.min(240,climate.rate*55):snow?510:leaves?65:0)))
+ const flakes=185+Math.min(1170,335*Math.pow(climate.snowRate,.8))
+ const count=Math.min(1400,Math.round(area*(snow?flakes:rain?560+Math.min(240,climate.rate*55):leaves?65:0)))
  for(let j=0;j<count;j++){
   const p=drifts[j],s=p.size,drop=rain&&(!snow||j%2===0)
   const vel=drop?320+s*540:snow?19+64*s:12+s*32
@@ -287,6 +434,9 @@ function paintClimate(now){
    air.lineWidth=.58+s*.68;air.strokeStyle='rgba(214,237,255,'+(.28+.5*s)+')';air.stroke()
   }else{
    air.beginPath();air.ellipse(x,y,(snow?3.15:4.5)*s,(snow?2.9:1.95)*s,t+p.phase,0,Math.PI*2)
+   if(snow){
+    air.strokeStyle='rgba(61,98,137,.4)';air.lineWidth=1.1;air.stroke()
+   }
    air.fillStyle=snow?'rgba(255,255,255,'+(.56+s*.43)+')':season==='spring'?'#ffd6e3':'#c87729';air.fill()
   }
  }
@@ -302,17 +452,22 @@ function paintClimate(now){
 calm.addEventListener('change',()=>{climate.dirty=true})
 async function weather(){
  try{
-  const res=await fetch('https://api.open-meteo.com/v1/forecast?latitude=37.57093&longitude=127.00118&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation&wind_speed_unit=ms&timezone=Asia%2FSeoul',{signal:AbortSignal.timeout(9000)})
+  const res=await fetch('https://api.open-meteo.com/v1/forecast?latitude=37.57093&longitude=127.00118&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation,snow_depth,snowfall&minutely_15=snowfall&past_days=1&forecast_days=1&wind_speed_unit=ms&timezone=Asia%2FSeoul',{signal:AbortSignal.timeout(9000)})
   if(!res.ok)throw Error('weather')
-  const {current:t}=await res.json()
-  if(!Number.isFinite(t.weather_code)||!Number.isFinite(t.temperature_2m)||!t.time)throw Error('weather data')
+  const data=await res.json(),t=data.current
+  if(!Number.isFinite(t.weather_code)||!Number.isFinite(t.temperature_2m)||!Number.isFinite(weatherAge(t.time))||
+     weatherAge(t.time)>maxWeatherAge||weatherAge(t.time)<-900000)throw Error('weather data')
+  t.snow=snowReport(data)
+  updateSnow(t)
   climate.live=t
   $('wx').textContent=skyLabels[skyType(t.weather_code)]+' · '+t.temperature_2m+' °C'
   const dir=['북','북동','동','남동','남','남서','서','북서'][Math.round(t.wind_direction_10m/45)%8]
   $('stamp').textContent=t.time.replace('T',' ')+' KST · 모델'
   $('windReadout').textContent=Number.isFinite(t.wind_speed_10m)?(dir||'')+'풍 '+t.wind_speed_10m+' m/s':''
  }catch{
-  climate.live=null;$('wx').textContent='날씨 연결 실패';$('stamp').textContent='';$('windReadout').textContent=''
+  if(climate.live&&weatherAge(climate.live.time)>maxWeatherAge)climate.live=null
+  if(climate.live)$('stamp').textContent=climate.live.time.replace('T',' ')+' KST · 갱신 실패 (이전 자료)'
+  else {$('wx').textContent='날씨 연결 실패';$('stamp').textContent='';$('windReadout').textContent=''}
  }
  syncClimate()
 }
@@ -514,6 +669,8 @@ function vehicle(data){
  return new T.Mesh(geo,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
 }
 const proto=vehicle(source.bus)
+const cap=new T.Mesh(new T.BoxGeometry(11.45,3.06,.09),busRoof)
+cap.position.z=4.01;proto.add(cap)
 function detail(parent,color,x,y,z,a,b,c){
  const block=new T.Mesh(new T.BoxGeometry(a,b,c),new T.MeshStandardMaterial({color}));block.position.set(x,y,z);parent.add(block)
 }
