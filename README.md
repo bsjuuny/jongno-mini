@@ -1,6 +1,6 @@
 # 종로5가역 디오라마
 
-[실행 안내](iso/README.md) · [전체 지도](iso/preview.png) · [버스 정류장](iso/street.png)
+[실행 안내](iso/README.md) · [전체 지도](iso/preview.png) · [날씨와 계절](#날씨와-계절) · [버스 정류장](iso/street.png)
 
 Windows에서 `iso` 폴더의 **디오라마 실행.cmd**를 열면 됩니다. 열려 있는 서버를 종료하려면 해당 콘솔에서 Ctrl+C를 누르세요.
 
@@ -11,6 +11,25 @@ Windows에서 `iso` 폴더의 **디오라마 실행.cmd**를 열면 됩니다. �
 | `iso/인증키 금고.cmd` | Windows 사용자별 키 등록 |
 
 인증키는 프로젝트 밖의 Windows 사용자 금고에 보관됩니다. 실시간 조회 시 교통 API 인증키가 HTTP 평문으로 전송될 수 있습니다. 신뢰하는 네트워크에서 이용하세요.
+
+## 날씨와 계절
+
+**날씨 자동**을 선택하면 종로5가역 주변의 기상 모델을 10분마다 불러옵니다. 인터넷에 연결하면 교통 API 인증키 없이도 웹 화면에서 날씨를 볼 수 있습니다. **계절 자동**은 서울 날짜에 맞춰 나무 색과 꽃잎, 낙엽을 바꿉니다.
+
+![종로5가역 눈 미리보기에서 지붕과 보도에 눈이 쌓이고 차도에 바퀴 자국이 보이는 모습](iso/snow-preview.jpg)
+
+*왼쪽은 ‘눈’ 미리보기로 설정한 적설 4cm입니다. 오른쪽 기상 정보는 미리보기 중에도 해당 시각의 종로5가 모델 값을 보여줍니다.*
+
+| 화면에서 보이는 효과 | 반영하는 정보 |
+| --- | --- |
+| 비와 바람 | 강수량에 따라 빗방울 밀도가 바뀌고 도로가 젖어 보입니다. 풍향과 풍속에 따라 비와 눈이 흩날립니다. |
+| 내리는 눈 | 눈이 오는 동안 강설량에 따라 눈송이 밀도가 달라집니다. |
+| 쌓인 눈 | 적설 깊이에 따라 지붕, 나무, 보도와 도로 가장자리가 하얗게 덮입니다. 적설이 줄면 기온에 따라 눈이 서서히 녹아 보입니다. |
+| 구름과 안개 | 하늘 상태에 따라 장면의 밝기와 가시성이 달라집니다. |
+
+**눈이 그쳐도 쌓인 눈은 남을 수 있습니다.** 오른쪽의 ‘최근 1시간 강설’과 ‘오늘 누적 강설’은 각각 최근 한 시간과 서울 자정 이후 모델 기준 시각까지 새로 내린 눈의 양입니다. ‘적설’은 지면에 남아 있는 눈의 깊이입니다. 기상 모델 값은 현장과 다를 수 있으며, 도로의 제설 상태와 바퀴 자국은 시각적 연출입니다.
+
+효과를 바로 보려면 왼쪽 **날씨 자동** 메뉴에서 **비**, **약한 눈**, **눈**, **폭설**, **눈 그친 뒤** 등을 선택하세요. **날씨 자동**으로 돌아가면 종로5가 날씨가 다시 적용됩니다. 기기의 동작 줄이기가 켜져 있으면 눈송이와 빗방울의 움직임이 멈춥니다.
 
 ## 실시간 데이터와 API 설정
 
@@ -27,7 +46,7 @@ Windows에서 `iso` 폴더의 **디오라마 실행.cmd**를 열면 됩니다. �
 | [서울 지하철](https://data.seoul.go.kr/dataList/OA-12764/A/1/datasetView.do) | 1호선 종로5가 양방향 진입·도착·출발, 전역 상태, 도착 예정 시간 | 화면 표시 중 약 20초, 수동 조회 시 캐시 15초 |
 | [서울 버스](https://www.data.go.kr/data/15000332/openapi.do) | 선택 노선의 차량 GPS, 제공 시각, 차내 혼잡도 | 기본 262번, 10초마다 노선별 요청, 같은 노선 응답 공유 |
 | [서울시 실시간 도시데이터](https://data.seoul.go.kr/dataVisual/seoul/guide.do) | 5개 구역의 혼잡 단계와 인구 갱신 시각 | 버스 갱신 때 확인, 5분 캐시, 별도 키 없음 |
-| [Open-Meteo](https://open-meteo.com/en/docs) | 기온과 기상 코드, 자동 조명 밝기 | 브라우저에서 10분마다, 키 없음 |
+| [Open-Meteo](https://open-meteo.com/en/docs) | 기온, 기상 코드, 강수량, 풍속과 풍향, 강설량, 적설 깊이 | 브라우저에서 10분마다, 키 없음 |
 
 ### 프로그램이 호출하는 URL
 
@@ -57,7 +76,7 @@ https://data.seoul.go.kr/SeoulRtd/api/hotspot-category?page=1&category=전체보
 https://data.seoul.go.kr/SeoulRtd/refresh
 ```
 
-날씨는 [종로5가역 좌표의 현재 기상 조회](https://api.open-meteo.com/v1/forecast?latitude=37.57093&longitude=127.00118&current=temperature_2m,weather_code,is_day&timezone=Asia%2FSeoul)를 사용합니다.
+날씨는 [종로5가역 인근의 현재 기상과 15분별 강설량](https://api.open-meteo.com/v1/forecast?latitude=37.57093&longitude=127.00118&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation,snow_depth,snowfall&minutely_15=snowfall&past_days=1&forecast_days=1&wind_speed_unit=ms&timezone=Asia%2FSeoul)을 조회합니다. 강설량은 서울 시간 기준으로 완료된 15분 구간만 합산하고, 적설 깊이는 m에서 cm로 변환해 표시합니다.
 
 ## 버스 정류장 위치
 
