@@ -212,11 +212,11 @@ const seasons={
 const skyLabels={clear:'맑음',clouds:'구름',rain:'비',snow:'눈',wind:'바람',fog:'안개',storm:'뇌우',mixed:'진눈깨비'}
 const seasonNames={spring:'봄',summer:'여름',autumn:'가을',winter:'겨울'}
 const roofTints=new Set('879893 7f9387 a9a498 aba99e 699287 999d94 9d9e96 808e81 b2ab9c 516c7e 607e91 7f969e 788f98 53636a 627d90 555e60 985a48 788993 446786 728e85 929b99 82908c'.split(' '))
-function skyType(code){
+function skyType(code,temp){
  if(code>=95)return 'storm'
  if([56,57,66,67].includes(code))return 'mixed'
  if((code>=71&&code<=77)||code===85||code===86)return 'snow'
- if(code>=50)return 'rain'
+ if(code>=50)return temp<=1?'mixed':'rain'
  return code>=45?'fog':code>=2?'clouds':'clear'
 }
 // Seoul local timestamps mark the end of each 15-minute accumulation.
@@ -341,7 +341,7 @@ function syncClimate(){
  const month=new Date(Date.now()+32400000).getUTCMonth()+1
  const season=seas==='auto'?(month<3||month===12?'winter':month<6?'spring':month<9?'summer':'autumn'):seas
  const preset=snowPreview[choice],auto=choice==='auto'
- const kind=auto?(t?skyType(t.weather_code):'clear'):(preset?.[0]??choice)
+ const kind=auto?(t?skyType(t.weather_code,t.temperature_2m):'clear'):(preset?.[0]??choice)
  const depth=auto?(t?displayedDepth():0):(preset?.[1]??0)
  const rate=auto?(t?.snow.hour??(Number.isFinite(t?.snowfall)&&t.snowfall>=0&&t.interval>0?t.snowfall*3600/t.interval:0)):(preset?.[2]??0)
  Object.assign(climate,{depth,snowRate:rate})
@@ -460,7 +460,7 @@ async function weather(){
   t.snow=snowReport(data)
   updateSnow(t)
   climate.live=t
-  $('wx').textContent=skyLabels[skyType(t.weather_code)]+' · '+t.temperature_2m+' °C'
+  $('wx').textContent=skyLabels[skyType(t.weather_code,t.temperature_2m)]+' · '+t.temperature_2m+' °C'
   const dir=['북','북동','동','남동','남','남서','서','북서'][Math.round(t.wind_direction_10m/45)%8]
   $('stamp').textContent=t.time.replace('T',' ')+' KST · 모델'
   $('windReadout').textContent=Number.isFinite(t.wind_speed_10m)?(dir||'')+'풍 '+t.wind_speed_10m+' m/s':''
